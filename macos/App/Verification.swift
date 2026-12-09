@@ -192,6 +192,7 @@ func checkUHD() throws {
             if i == 0 { print("VT inference", engine.modelWidth, engine.modelHeight, "· input", previous.width, previous.height) }
             let mid = try engine.midpoint(previous, current)
             if i == 0 {
+                try require(engine.usedGPUResize, "未在 GPU 预缩放参考帧")
                 try require(mid.width == engine.modelWidth && mid.height == engine.modelHeight, "中间帧仍在单独放大")
                 let decode = renderer.queue.makeCommandBuffer()!
                 let picture = try renderer.encode(mid, effects: Effects(), target: (2560,1440), command: decode).original

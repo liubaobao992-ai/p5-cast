@@ -109,6 +109,8 @@ final class Interpolation {
     private let native: NativePair
     private let small: PixelPool?
     private var transfer: VTPixelTransferSession?
+    private lazy var referenceScaler = ReferenceScaler()
+    private(set) var usedGPUResize = false
     private var cached: (source: VideoFrame, reduced: VideoFrame)?
     let modelWidth: Int, modelHeight: Int
 
@@ -137,6 +139,8 @@ final class Interpolation {
     private func resize(_ frame: VideoFrame, _ target: PixelPool) throws -> VideoFrame {
         guard let transfer else { throw VideoError("缩放器不可用") }
         let output = try target.make()
+        usedGPUResize = referenceScaler?.scale(frame.buffer, to: output) == true
+        if usedGPUResize { return VideoFrame(output, time: frame.time, generated: frame.generated) }
         let status = VTPixelTransferSessionTransferImage(transfer, from: frame.buffer, to: output)
         guard status == noErr else { throw VideoError("视频缩放失败（\(status)）") }
         return VideoFrame(output, time: frame.time, generated: frame.generated)
