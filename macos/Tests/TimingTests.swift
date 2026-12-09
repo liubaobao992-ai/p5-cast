@@ -45,3 +45,14 @@ final class TimingTests: XCTestCase {
         XCTAssertEqual(rate.value(at: 14), 0)
     }
 }
+
+extension TimingTests {
+    func testPacingOnHighRefreshAndMirrors() {
+        XCTAssertEqual(DisplayTiming.refresh(system: 120, mirrors: [60,120]), 60)
+        XCTAssertEqual(DisplayTiming.refresh(system: 120, mirrors: []), 120)
+        XCTAssertEqual(DisplayTiming.drawRate(hz: 120, source: 30, doubling: true), 60)
+        XCTAssertEqual(DisplayTiming.drawRate(hz: 120, source: 60, doubling: true), 120)
+        XCTAssertEqual(DisplayTiming.drawRate(hz: 60, source: 24, doubling: true), 60)
+        XCTAssertEqual(DisplayTiming.drawRate(hz: 60, source: 59.94, doubling: false), 60)
+    }
+}

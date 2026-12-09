@@ -62,3 +62,21 @@ public final class PreviewQueue<Element> {
         mutex.withLock { items.isEmpty ? nil : items.removeFirst() }
     }
 }
+
+public enum DisplayTiming {
+    /// Mirrored displays share one view. Avoid generating intermediates that the
+    /// slower physical output cannot show, without changing the system mode.
+    public static func refresh(system: Double, mirrors: [Double]) -> Double {
+        ([system] + mirrors).filter { $0.isFinite && $0 >= 20 }.min() ?? 60
+    }
+    public static func drawRate(hz: Double, source: Double, doubling: Bool) -> Int {
+        let rate = source * (doubling ? 2 : 1)
+        // Run at a clean display divisor for evenly spaced output on fast panels.
+        // Keep the display link at native rate for fractional pulldown.
+        if rate >= 47 && hz > rate + 1 {
+            let divisor = (hz / rate).rounded()
+            if divisor >= 2 && abs(hz / divisor - rate) < 0.5 { return Int((hz/divisor).rounded()) }
+        }
+        return Int(hz.rounded())
+    }
+}
