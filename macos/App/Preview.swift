@@ -49,6 +49,7 @@ final class Presenter: NSObject, MTKViewDelegate {
             state.pollMovie()
             let effects = state.effects, orientation = state.orientation
             let next = flow.frames.pop()
+            let drawTime = CACurrentMediaTime()
             guard let frame = next ?? last,
                   next != nil || sizeChanged || lastSettings != effects || lastOrientation != orientation
             else { return }
@@ -80,8 +81,14 @@ final class Presenter: NSObject, MTKViewDelegate {
                 let metrics = flow.metrics
                 if let next {
                     let inserted = next.generated
+                    let stamp = next.trace
+                    let sent = CACurrentMediaTime()
                     drawable.addPresentedHandler { drawable in
-                        metrics.presented(drawable.presentedTime, generated: inserted)
+                        let shown = drawable.presentedTime
+                        metrics.presented(shown, generated: inserted)
+                        if let stamp {
+                            LatencyProbe.shared.add(Observation(trace: stamp, inserted: inserted, draw: drawTime, sent: sent, shown: shown))
+                        }
                     }
                     metrics.submitted()
                 }

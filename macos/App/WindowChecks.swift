@@ -29,6 +29,15 @@ final class WindowCheck {
             guard let device = CaptureSource.devices.first(where: { $0.localizedName == "VS009M1" }),
                   let mode = CaptureSource.modes(device).first(where: { $0.width == 2560 && $0.height == 1440 && abs($0.fps-60)<1 })
             else { finish(false, "VS009M1 1440p60 unavailable"); return }
+            if let grade = ProcessInfo.processInfo.environment["VEYRA_TEST_GRADE"] {
+                let values = grade.split(separator: ",").compactMap { Float($0) }
+                if values.count == 3 && values.allSatisfy({ $0.isFinite }) {
+                    state.effects.exposure = values[0]
+                    state.effects.contrast = values[1]
+                    state.effects.saturation = values[2]
+                }
+            }
+            record("Device \(device.localizedName) · \(state.effects)")
             state.mode = .game
             state.capture(device, mode: mode, audio: nil)
         } else {
@@ -67,17 +76,21 @@ final class WindowCheck {
         let previousDrops = flow.frames.dropped + before.skipped
         let begin = CACurrentMediaTime()
         DispatchQueue.main.asyncAfter(deadline: .now() + (CommandLine.arguments.contains("--soak") ? 45.0 : 12.0)) { [self] in
-            let seconds = CACurrentMediaTime()-begin
+            let end = CACurrentMediaTime()
+            let seconds = end-begin
             let after = flow.metrics.snapshot()
             let fps = Double(after.displayed-before.displayed)/seconds
             let inserted = Double(after.shownInserts-before.shownInserts)/seconds
             record(String(format: "%d×%d · %.3f s · input %.1f · submitted %.1f · presented %.2f · inserted presented %.2f · GPU %.2f ms · interval drops %d · %@",
                 after.width, after.height, seconds, after.input, after.submitted, fps, inserted, after.gpuMS,
                 flow.frames.dropped + after.skipped - previousDrops, after.warning))
-            let good = state.error == nil && after.warning.isEmpty && fps > 50 && inserted > 20 && state.flow === flow
+            let good = state.error == nil && after.warning.isEmpty && fps > 50 && inserted > 20 &&
+                state.flow === flow && size == view.drawableSize && window.styleMask.contains(.fullScreen)
             window.toggleFullScreen(nil)
             DispatchQueue.main.asyncAfter(deadline: .now()+1.3) { [self] in
-                finish(good && !window.styleMask.contains(.fullScreen), good ? "real drawable check OK" : "check failed")
+                let traced = !LatencyProbe.enabled || LatencyProbe.shared.report(start: begin, end: end)
+                let passed = good && traced && !window.styleMask.contains(.fullScreen)
+                finish(passed, passed ? "real drawable check OK" : "check failed")
             }
         }
     }

@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreMedia
 import QuartzCore
+import VeyraCore
 
 final class MovieSource {
     let player: AVPlayer
@@ -228,9 +229,15 @@ final class CaptureSource: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     func waitUntilStopped() { config.sync {} }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+        let arrival = CACurrentMediaTime()
         guard let p = CMSampleBufferGetImageBuffer(sample) else { return }
         let time = CMSampleBufferGetPresentationTimeStamp(sample)
         let handler = lock.withLock { delivery }
-        handler?(VideoFrame(p, time: time))
+        var picture = VideoFrame(p, time: time)
+        if LatencyProbe.enabled, let clock = capture.synchronizationClock {
+            let host = clock.convertTime(time, to: CMClockGetHostTimeClock()).seconds
+            picture.trace = FrameStamp(pts: host, arrival: arrival)
+        }
+        handler?(picture)
     }
 }

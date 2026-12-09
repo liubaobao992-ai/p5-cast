@@ -1,4 +1,5 @@
 import Foundation
+import VeyraCore
 import CoreMedia
 import CoreVideo
 import VideoToolbox
@@ -15,6 +16,7 @@ struct VideoFrame {
     let buffer: CVPixelBuffer
     let time: CMTime
     let generated: Bool
+    var trace: FrameStamp?
     init(_ buffer: CVPixelBuffer, time: CMTime, generated: Bool = false) {
         self.buffer = buffer
         self.time = time

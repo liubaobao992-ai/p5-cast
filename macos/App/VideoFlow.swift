@@ -112,13 +112,19 @@ final class VideoFlow {
                     activeEpoch = epoch
                     previousOptions = options
                 }
+                let began = CACurrentMediaTime()
                 guard cadence.accept(frame.time.seconds, fps: options.fps, halfRate: options.half && options.interpolate && !failed) else { return }
                 if options.interpolate, !failed, let a = previous,
                    Cadence.canInterpolate(a.time.seconds, frame.time.seconds, fps: options.rate) {
                     do {
                         if processor == nil { processor = try factory(frame.width, frame.height) }
                         if let processor {
-                            let mid = try processor.midpoint(a, frame)
+                            var mid = try processor.midpoint(a, frame)
+                            if let before = a.trace, let after = frame.trace {
+                                mid.trace = after.midpoint(after: before)
+                                mid.trace?.began = began
+                                mid.trace?.ready = CACurrentMediaTime()
+                            }
                             if frames.push(mid, generation: epoch) { metrics.generated() }
                         }
                     } catch {
@@ -128,7 +134,10 @@ final class VideoFlow {
                     }
                 }
                 previous = frame
-                frames.push(frame, generation: epoch)
+                var original = frame
+                original.trace?.began = began
+                original.trace?.ready = CACurrentMediaTime()
+                frames.push(original, generation: epoch)
             }
         }
     }
