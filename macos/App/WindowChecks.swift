@@ -57,18 +57,23 @@ final class WindowCheck {
     private func measure(_ view: MTKView) {
         guard window.styleMask.contains(.fullScreen) else { finish(false, "fullscreen failed"); return }
         let size = view.drawableSize
+        if CommandLine.arguments.contains("--uhd") && (size.width < 3840 || size.height < 2160) {
+            finish(false, "requested UHD test landed on \(size)")
+            return
+        }
         record("fullscreen drawable \(size) · \(state.spatialNote)")
         let flow = state.flow
         let before = flow.metrics.snapshot()
+        let previousDrops = flow.frames.dropped + before.skipped
         let begin = CACurrentMediaTime()
-        DispatchQueue.main.asyncAfter(deadline: .now()+12) { [self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + (CommandLine.arguments.contains("--soak") ? 45.0 : 12.0)) { [self] in
             let seconds = CACurrentMediaTime()-begin
             let after = flow.metrics.snapshot()
             let fps = Double(after.displayed-before.displayed)/seconds
             let inserted = Double(after.shownInserts-before.shownInserts)/seconds
-            record(String(format: "%d×%d · %.3f s · input %.1f · submitted %.1f · presented %.2f · inserted presented %.2f · GPU %.2f ms · drops %d · %@",
+            record(String(format: "%d×%d · %.3f s · input %.1f · submitted %.1f · presented %.2f · inserted presented %.2f · GPU %.2f ms · interval drops %d · %@",
                 after.width, after.height, seconds, after.input, after.submitted, fps, inserted, after.gpuMS,
-                flow.frames.dropped + after.skipped, after.warning))
+                flow.frames.dropped + after.skipped - previousDrops, after.warning))
             let good = state.error == nil && after.warning.isEmpty && fps > 50 && inserted > 20 && state.flow === flow
             window.toggleFullScreen(nil)
             DispatchQueue.main.asyncAfter(deadline: .now()+1.3) { [self] in

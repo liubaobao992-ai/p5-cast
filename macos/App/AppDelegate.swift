@@ -30,7 +30,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let hosting = NSHostingView(rootView: PlayerWindow(session: model))
         hosting.sizingOptions = []
         window.contentView = hosting
-        window.center()
+        let args = CommandLine.arguments
+        let preferred: NSScreen?
+        if args.contains("--uhd") {
+            preferred = NSScreen.screens.first { screen in
+                screen.frame.width * screen.backingScaleFactor >= 3840 &&
+                screen.frame.height * screen.backingScaleFactor >= 2160
+            }
+        } else {
+            preferred = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
+        }
+        if let area = preferred?.visibleFrame {
+            window.setFrameOrigin(NSPoint(x: area.midX - window.frame.width/2, y: area.midY - window.frame.height/2))
+        } else { window.center() }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         updateRefresh()
@@ -48,7 +60,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             return nil
         }
-        let args = CommandLine.arguments
         if args.contains("--window-test") || args.contains("--live-test") {
             check = WindowCheck(model, window: window, card: args.contains("--live-test"))
             DispatchQueue.main.asyncAfter(deadline: .now()+0.6) { [weak self] in self?.check?.start() }

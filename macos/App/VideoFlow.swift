@@ -112,7 +112,7 @@ final class VideoFlow {
                     activeEpoch = epoch
                     previousOptions = options
                 }
-                guard cadence.accept(frame.time.seconds, fps: options.fps, halfRate: options.half) else { return }
+                guard cadence.accept(frame.time.seconds, fps: options.fps, halfRate: options.half && options.interpolate && !failed) else { return }
                 if options.interpolate, !failed, let a = previous,
                    Cadence.canInterpolate(a.time.seconds, frame.time.seconds, fps: options.rate) {
                     do {

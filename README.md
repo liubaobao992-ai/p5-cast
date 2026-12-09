@@ -7,6 +7,8 @@
 >
 > [官方下载 / Official downloads](https://github.com/Likely7/Veyra-NRVideo/releases) · [事件记录 / Incident report #264](https://github.com/Likely7/Veyra-NRVideo/issues/264)
 
+This branch includes a [native Apple Silicon preview for macOS](docs/MACOS.md) with capture, playback, frame interpolation and Metal enhancement.
+
 <div align="center">
 
 <img src="assets/veyra-wordmark-sun.gif" alt="Veyra NR · transparent animated wordmark and sun" width="480">

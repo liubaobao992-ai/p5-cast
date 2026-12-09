@@ -14,8 +14,10 @@ func spin(until done: () -> Bool, timeout: Double) -> Bool {
 private func createMovie(_ url: URL) throws {
     let writer = try AVAssetWriter(url: url, fileType: .mov)
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-        AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 1280, AVVideoHeightKey: 720
+        AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 1280, AVVideoHeightKey: 720,
+        AVVideoCompressionPropertiesKey: [AVVideoAllowFrameReorderingKey: false]
     ])
+    input.expectsMediaDataInRealTime = true
     let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
     writer.add(input)
     guard writer.startWriting() else { throw writer.error ?? VideoError("测试文件无法写入") }
@@ -23,8 +25,17 @@ private func createMovie(_ url: URL) throws {
     let pool = try PixelPool(width: 1280, height: 720)
     for i in 0..<90 {
         try require(spin(until: { input.isReadyForMoreMediaData }, timeout: 2), "写入超时")
-        let image = try testPattern(pool, offset: i * 4)
-        try require(adaptor.append(image, withPresentationTime: CMTime(value: Int64(i), timescale: 30)), "编码失败")
+        // A fast release build can outrun the encoder. Keep pool pressure bounded.
+        try autoreleasepool {
+            var image: CVPixelBuffer?
+            let ready = spin(until: {
+                guard input.isReadyForMoreMediaData else { return false }
+                image = try? testPattern(pool, offset: i*4)
+                return image != nil
+            }, timeout: 2)
+            guard ready, let image else { throw writer.error ?? VideoError("测试编码器未释放缓冲区") }
+            try require(adaptor.append(image, withPresentationTime: CMTime(value: Int64(i), timescale: 30)), "编码失败")
+        }
     }
     input.markAsFinished()
     let done = DispatchSemaphore(value: 0)
@@ -127,6 +138,7 @@ func checkSession() throws {
     try require(old !== state.flow && state.kind == .file, "切源没有隔离旧队列")
     try require(spin(until: { state.pollMovie(); return state.flow.frames.pop() != nil }, timeout: 6), "窗口未接到文件帧")
     state.seek(1.25)
+    try require(abs(state.position - 1.25) < 0.01, "首次刷新前跳转误回到开头")
     try require(spin(until: { state.pollMovie(); return (state.flow.frames.pop()?.time.seconds ?? 0) >= 1.2 }, timeout: 4), "定位后出现旧帧")
     state.stop()
     try require(state.kind == .idle && state.flow.frames.pop() == nil, "停止后混入残帧")

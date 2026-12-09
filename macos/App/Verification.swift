@@ -131,6 +131,16 @@ func checkFlow() throws {
     try require(!sixty.interpolate && !sixty.half, "60 Hz 显示器不应丢弃原生 60 帧")
     let game = FlowOptions(fps: 59.94, mode: .game, displayHz: 60)
     try require(game.half && game.interpolate, "PS5 半速取样未启用")
+    let rejected = VideoFlow(factory: { _,_ in throw VideoError("VT unavailable") })
+    for i in 0..<6 {
+        let frame = VideoFrame(a, time: CMTime(value: Int64(i), timescale: 60))
+        rejected.submit(frame, options: game)
+        rejected.drain()
+        let output = rejected.frames.pop()
+        if i >= 3 {
+            try require(output?.time == frame.time && output?.generated == false, "插帧不可用时仍在抽掉 60 Hz 的原帧")
+        }
+    }
     print("Flow · ordered A/mid/B, timestamp reset, fallback, 60 Hz admission OK")
 }
 

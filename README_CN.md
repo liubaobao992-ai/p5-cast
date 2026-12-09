@@ -9,6 +9,8 @@
 
 # Veyra
 
+本地分支新增 [Apple Silicon 版使用与构建说明](docs/MACOS.md)，支持 macOS 原生采集、视频播放、插帧和 Metal 画质增强。
+
 <!-- veyra-creator-and-tutorials:start -->
 <p align="center">
   <strong>作者主页 / Creator</strong>：

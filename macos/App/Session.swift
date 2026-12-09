@@ -188,7 +188,8 @@ final class Session: ObservableObject {
         guard let movie else { return }
         flow.reset()
         didReachEnd = false
-        position = min(max(0, time),max(0,duration-0.01))
+        let length = movie.duration
+        position = length > 0 ? min(max(0, time),max(0,length-0.01)) : max(0,time)
         movie.seek(position) { [weak self, weak movie] in
             if self?.playing == true { movie?.player.play() }
         }

@@ -19,6 +19,14 @@ if(NOT VEYRA_DISPLAY_VERSION MATCHES "^${PROJECT_VERSION}")
   set(VEYRA_DISPLAY_VERSION "${PROJECT_VERSION}" CACHE STRING "Human-readable version string" FORCE)
 endif()
 
+# Apple Silicon has its own AVFoundation, VideoToolbox and Metal preview.
+# Leave vendor-specific Windows targets and the Linux OBS module isolated.
+if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  include(CTest)
+  add_subdirectory(macos)
+  return()
+endif()
+
 # ---------------------------------------------------------------------------
 # Linux: the OBS filter module only. Every target below is COM / D3D11 / D3D12
 # / Win32 bound, so the portable part of the pipeline lives in linux/ instead
