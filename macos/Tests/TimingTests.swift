@@ -75,3 +75,13 @@ extension TimingTests {
         XCTAssertEqual(q.pop(), 0)
     }
 }
+
+extension TimingTests {
+    func testLowLatencyPresentationIsLimitedToLiveSixtyHzPairs() {
+        XCTAssertTrue(DisplayTiming.lowDelay(live: true, rate: 29.97, doubling: true, hz: 59.94))
+        XCTAssertTrue(DisplayTiming.lowDelay(live: true, rate: 30, doubling: true, hz: 60))
+        XCTAssertFalse(DisplayTiming.lowDelay(live: false, rate: 30, doubling: true, hz: 60))
+        XCTAssertFalse(DisplayTiming.lowDelay(live: true, rate: 60, doubling: false, hz: 60))
+        XCTAssertFalse(DisplayTiming.lowDelay(live: true, rate: 30, doubling: true, hz: 120))
+    }
+}

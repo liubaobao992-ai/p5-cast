@@ -49,6 +49,12 @@ final class Presenter: NSObject, MTKViewDelegate {
             state.pollMovie()
             let effects = state.effects, orientation = state.orientation
             let pairedCapture = state.kind == .card && state.options.interpolate
+            let lowDelay = DisplayTiming.lowDelay(live: state.kind == .card, rate: state.options.rate,
+                                                   doubling: state.options.interpolate, hz: state.displayHz)
+            if let layer = view.layer as? CAMetalLayer {
+                let count = lowDelay ? 2 : 3
+                if layer.maximumDrawableCount != count { layer.maximumDrawableCount = count }
+            }
             let next = flow.frames.pop(livePair: pairedCapture)
             let drawTime = CACurrentMediaTime()
             guard let frame = next ?? last,

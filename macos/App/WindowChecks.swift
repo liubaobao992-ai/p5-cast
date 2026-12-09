@@ -70,7 +70,8 @@ final class WindowCheck {
             finish(false, "requested UHD test landed on \(size)")
             return
         }
-        record("fullscreen drawable \(size) · \(state.spatialNote)")
+        let drawableCount = (view.layer as? CAMetalLayer)?.maximumDrawableCount ?? 0
+        record("fullscreen drawable \(size) · \(state.spatialNote) · buffer count \(drawableCount)")
         let flow = state.flow
         let before = flow.metrics.snapshot()
         let previousDrops = flow.frames.dropped + before.skipped
@@ -86,8 +87,9 @@ final class WindowCheck {
                 flow.frames.dropped + after.skipped - previousDrops, after.warning))
             let good = state.error == nil && after.warning.isEmpty && fps > 50 && inserted > 20 &&
                 state.flow === flow && size == view.drawableSize && window.styleMask.contains(.fullScreen)
-            window.toggleFullScreen(nil)
-            DispatchQueue.main.asyncAfter(deadline: .now()+1.3) { [self] in
+            // Allow callbacks for the final submitted drawables before leaving fullscreen.
+            DispatchQueue.main.asyncAfter(deadline: .now()+0.25) { [self] in window.toggleFullScreen(nil) }
+            DispatchQueue.main.asyncAfter(deadline: .now()+1.55) { [self] in
                 let traced = !LatencyProbe.enabled || LatencyProbe.shared.report(start: begin, end: end)
                 let passed = good && traced && !window.styleMask.contains(.fullScreen)
                 finish(passed, passed ? "real drawable check OK" : "check failed")

@@ -73,6 +73,10 @@ public final class PreviewQueue<Element> {
 }
 
 public enum DisplayTiming {
+    public static func lowDelay(live: Bool, rate: Double, doubling: Bool, hz: Double) -> Bool {
+        live && doubling && (29.5...30.5).contains(rate) && (59...61).contains(hz)
+    }
+
     /// Mirrored displays share one view. Avoid generating intermediates that the
     /// slower physical output cannot show, without changing the system mode.
     public static func refresh(system: Double, mirrors: [Double]) -> Double {
