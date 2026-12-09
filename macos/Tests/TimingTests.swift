@@ -85,3 +85,26 @@ extension TimingTests {
         XCTAssertFalse(DisplayTiming.lowDelay(live: true, rate: 30, doubling: true, hz: 120))
     }
 }
+
+extension TimingTests {
+    func testTransportClockDriftDoesNotFlipTheSelectedHalfOfAPair() {
+        // A device may advertise 60.00024 but actually deliver 60000/1001.
+        // Native USB PTS carry sub-millisecond jitter and must not be rewritten.
+        for rate in [60000.0/1001, 60.0, 60.04] {
+            let cadence = Cadence()
+            let selected = (0..<5400).filter { index in
+                let jitter = sin(Double(index) * 0.83) * 0.00055
+                return cadence.accept(1000 + Double(index)/rate + jitter, fps: 60.00024, halfRate: true)
+            }
+            let bad = zip(selected, selected.dropFirst()).filter { $1 - $0 != 2 }
+            XCTAssertEqual(bad.count, 0, "irregular samples at \(rate) Hz")
+            XCTAssertEqual(selected.count, 2700)
+        }
+    }
+    func testHalfRateAccountsForMissingDuplicateAndRestartedTimestamps() {
+        let clock = Cadence()
+        let seen = [0, 0, 2, 3, 4, 5, 7, 8, 9, 101, 102, 103, 1, 2, 3]
+        let kept = seen.filter { clock.accept(Double($0) / 60, fps: 60, halfRate: true) }
+        XCTAssertEqual(kept, [0, 2, 4, 7, 9, 101, 103, 1, 3])
+    }
+}
