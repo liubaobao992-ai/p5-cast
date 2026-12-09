@@ -17,6 +17,10 @@ struct VideoFrame {
     let time: CMTime
     let generated: Bool
     var trace: FrameStamp?
+    // The intermediate can retain its native NV12 surface until the Metal decode.
+    var presentationSize: (width: Int, height: Int)?
+    var displayWidth: Int { presentationSize?.width ?? width }
+    var displayHeight: Int { presentationSize?.height ?? height }
     init(_ buffer: CVPixelBuffer, time: CMTime, generated: Bool = false) {
         self.buffer = buffer
         self.time = time
@@ -104,7 +108,6 @@ private final class NativePair {
 final class Interpolation {
     private let native: NativePair
     private let small: PixelPool?
-    private let originalSize: PixelPool?
     private var transfer: VTPixelTransferSession?
     private var cached: (source: VideoFrame, reduced: VideoFrame)?
     let modelWidth: Int, modelHeight: Int
@@ -124,12 +127,10 @@ final class Interpolation {
         native = try NativePair(width: modelWidth, height: modelHeight)
         if modelWidth != width || modelHeight != height {
             small = try PixelPool(width: modelWidth, height: modelHeight)
-            originalSize = try PixelPool(width: width, height: height)
             guard VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &transfer) == noErr
             else { throw VideoError("无法创建系统缩放器") }
         } else {
             small = nil
-            originalSize = nil
         }
     }
     deinit { if let transfer { VTPixelTransferSessionInvalidate(transfer) } }
@@ -141,13 +142,15 @@ final class Interpolation {
         return VideoFrame(output, time: frame.time, generated: frame.generated)
     }
     func midpoint(_ a: VideoFrame, _ b: VideoFrame) throws -> VideoFrame {
-        guard let small, let originalSize else { return try native.midpoint(a, b) }
+        guard let small else { return try native.midpoint(a, b) }
         let first: VideoFrame
         if let cached, cached.source.buffer === a.buffer && cached.source.time == a.time {
             first = cached.reduced
         } else { first = try resize(a, small) }
         let last = try resize(b, small)
         cached = (b, last)
-        return try resize(native.midpoint(first, last), originalSize)
+        var intermediate = try native.midpoint(first, last)
+        intermediate.presentationSize = (b.width,b.height)
+        return intermediate
     }
 }

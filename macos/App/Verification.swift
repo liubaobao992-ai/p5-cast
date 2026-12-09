@@ -184,7 +184,30 @@ func checkUHD() throws {
             if i == 0 { print("VT inference", engine.modelWidth, engine.modelHeight, "· input", previous.width, previous.height) }
             let mid = try engine.midpoint(previous, current)
             if i == 0 {
-                let x = brightCenter(mid.buffer)
+                try require(mid.width == engine.modelWidth && mid.height == engine.modelHeight, "中间帧仍在单独放大")
+                let decode = renderer.queue.makeCommandBuffer()!
+                let picture = try renderer.encode(mid, effects: Effects(), target: (2560,1440), command: decode).original
+                try require(picture.width == 2560 && picture.height == 1440, "中间帧显示分辨率错误")
+                let rowBytes = 512*4
+                let bytes = device.makeBuffer(length: rowBytes*360, options: .storageModeShared)!
+                let copy = decode.makeBlitCommandEncoder()!
+                copy.copy(from: picture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: .init(x: 160,y: 140,z: 0),
+                          sourceSize: .init(width: 512,height: 360,depth: 1), to: bytes, destinationOffset: 0,
+                          destinationBytesPerRow: rowBytes, destinationBytesPerImage: rowBytes*360)
+                copy.endEncoding()
+                decode.commit()
+                decode.waitUntilCompleted()
+                if let error = decode.error { throw error }
+                let px = bytes.contents().assumingMemoryBound(to: UInt8.self)
+                var sum = 0, weight = 0
+                for j in 0..<360 {
+                    for x in 0..<512 {
+                        let intensity = max(0,Int(px[j*rowBytes + x*4]) - 30)
+                        sum += (160 + x)*intensity
+                        weight += intensity
+                    }
+                }
+                let x = Double(sum)/Double(max(1,weight))
                 try require(abs(x - 427.52) < 4, "1440p 插帧位置错误")
                 print("VT 2560×1440 · object center", x)
             }

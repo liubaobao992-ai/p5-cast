@@ -117,7 +117,7 @@ final class Renderer {
 
     func encode(_ frame: VideoFrame, effects fx: Effects, target: (Int,Int),
                 command: MTLCommandBuffer) throws -> RenderResult {
-        let p = frame.buffer, w = frame.width, h = frame.height
+        let p = frame.buffer, w = frame.displayWidth, h = frame.displayHeight
         let format = CVPixelBufferGetPixelFormatType(p)
         let full = format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         guard format == videoNV12 || full else { throw VideoError("仅支持双平面 NV12 输入") }

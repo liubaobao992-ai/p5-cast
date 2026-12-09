@@ -6,13 +6,16 @@ constexpr sampler linearClamp(coord::normalized, address::clamp_to_edge, filter:
 inline float luma(float3 c) { return dot(c, float3(.299, .587, .114)); }
 inline float3 at(texture2d<float> tex, float2 uv) { return tex.sample(linearClamp, uv).rgb; }
 
-kernel void nv12(texture2d<float, access::read> y [[texture(0)]],
+kernel void nv12(texture2d<float> y [[texture(0)]],
                  texture2d<float> uv [[texture(1)]],
                  texture2d<float, access::write> raw [[texture(2)]],
                  constant float4 &p [[buffer(0)]], uint2 xy [[thread_position_in_grid]]) {
     if (xy.x >= raw.get_width() || xy.y >= raw.get_height()) return;
     float2 st = (float2(xy) + .5f) / float2(raw.get_width(), raw.get_height());
-    float lum = (y.read(xy).r * 255.f - p.x) / p.y;
+    // Read originals exactly. Upsample the smaller generated plane in this pass.
+    float code = y.get_width() == raw.get_width() && y.get_height() == raw.get_height()
+                  ? y.read(xy).r : y.sample(linearClamp, st).r;
+    float lum = (code * 255.f - p.x) / p.y;
     float2 c = (uv.sample(linearClamp, st).rg * 255.f - 128.f) / p.z;
     float3 rgb;
     if (p.w == 601.f) rgb = lum + float3(1.402*c.y, -.344136*c.x-.714136*c.y, 1.772*c.x);

@@ -94,7 +94,7 @@ final class Presenter: NSObject, MTKViewDelegate {
                       let renderPass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else { return }
                 let sw = Double(drawable.texture.width), sh = Double(drawable.texture.height)
                 let rotated = !orientation.0.isMultiple(of: 2)
-                let iw = Double(frame.width), ih = Double(frame.height)
+                let iw = Double(frame.displayWidth), ih = Double(frame.displayHeight)
                 let ratio = rotated ? min(sh/iw, sw/ih) : min(sw/iw, sh/ih)
                 let tw = max(1,Int((iw*ratio).rounded())), th = max(1,Int((ih*ratio).rounded()))
                 let dw = Double(rotated ? th : tw), dh = Double(rotated ? tw : th)
