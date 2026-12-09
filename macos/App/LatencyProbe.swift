@@ -20,8 +20,10 @@ struct Observation {
     }
 }
 final class LatencyProbe {
-    // Only the explicit live test traces timestamps. Never retain camera images.
-    static let enabled = CommandLine.arguments.contains("--live-test") && CommandLine.arguments.contains("--latency")
+    // Only explicit card checks trace timestamps. Never retain camera images.
+    static let enabled = CommandLine.arguments.contains("--latency") &&
+        (CommandLine.arguments.contains("--live-test") ||
+         (CommandLine.arguments.contains("--self-test") && CommandLine.arguments.contains("--card-test")))
     static let shared = LatencyProbe()
     private let lock = NSLock()
     private var observations = [Observation]()

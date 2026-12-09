@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Metal
 import QuartzCore
 
 func spin(until done: () -> Bool, timeout: Double) -> Bool {
@@ -84,6 +85,10 @@ func checkCard(_ name: String) throws {
         flow.submit(frame, options: FlowOptions(fps: mode.fps, mode: .game, displayHz: 60))
     }, error: { failure = $0 })
     defer { capture.stop(); capture.waitUntilStopped() }
+    if LatencyProbe.enabled {
+        try checkOffscreenLatency(flow, failure: { failure })
+        return
+    }
     let start = CACurrentMediaTime()
     var originals = 0, inserted = 0
     while CACurrentMediaTime()-start < 8 && failure == nil {
@@ -97,6 +102,56 @@ func checkCard(_ name: String) throws {
     print("Capture", name, r.width, r.height, "input/s", r.input, "inserted/s", r.generated,
           "totals", originals, inserted, "backlog drops", r.skipped, r.warning)
     try require(r.width == mode.width && r.height == mode.height && inserted > 60 && r.input > 49, "未达到 1440p60 采集与插帧条件")
+}
+
+// End this measurement at actual GPU completion. It deliberately omits the
+// compositor, drawable queue and panel, and never increments presented FPS.
+private func checkOffscreenLatency(_ flow: VideoFlow, failure: () -> String?) throws {
+    guard let device = MTLCreateSystemDefaultDevice() else { throw VideoError("Metal 不可用") }
+    let renderer = try Renderer(device: device)
+    var effects = Effects(sharpen: 0.18, fxaa: true)
+    if let grade = ProcessInfo.processInfo.environment["VEYRA_TEST_GRADE"] {
+        let values = grade.split(separator: ",").compactMap { Float($0) }
+        if values.count == 3 && values.allSatisfy({ $0.isFinite }) {
+            (effects.exposure, effects.contrast, effects.saturation) = (values[0], values[1], values[2])
+        }
+    }
+    let duration = CommandLine.arguments.contains("--soak") ? 45.0 : 12.0
+    let start = CACurrentMediaTime() + 3
+    var baseline: Int?
+    var rows = [String]()
+    var inserts = 0
+    while CACurrentMediaTime() < start + duration {
+        if let error = failure() { throw VideoError(error) }
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.001))
+        while let frame = flow.frames.pop(livePair: true) {
+            try autoreleasepool {
+                guard let trace = frame.trace, let command = renderer.queue.makeCommandBuffer() else {
+                    throw VideoError("缺少采集时间戳或 GPU 命令")
+                }
+                let output = try renderer.encode(frame, effects: effects, target: (3840,2160), command: command)
+                try require(frame.displayWidth == 2560 && frame.displayHeight == 1440 &&
+                            output.picture.width == 3840 && output.picture.height == 2160 && renderer.usingSpatial,
+                            "实卡离屏检查未使用 1440p 输入和 4K MetalFX 输出")
+                command.commit()
+                command.waitUntilCompleted()
+                if let error = command.error { throw error }
+                guard trace.arrival >= start && trace.arrival < start + duration else { return }
+                if baseline == nil { baseline = flow.frames.dropped + flow.metrics.snapshot().skipped }
+                if frame.generated { inserts += 1 }
+                let times = [trace.pts, trace.latest, trace.arrival, trace.ready, command.gpuEndTime]
+                try require(command.gpuEndTime >= trace.ready, "GPU 完成时钟无效")
+                rows.append("UHD," + times.map { String($0) }.joined(separator: ",") + (frame.generated ? ",1" : ",0"))
+            }
+        }
+    }
+    let stats = flow.metrics.snapshot()
+    let drops = flow.frames.dropped + stats.skipped - (baseline ?? 0)
+    print("UHD,pts,latest,arrival,ready,gpu_end,mid")
+    for row in rows { print(row) }
+    print("Offscreen 3840x2160 · MetalFX · GPU completed", rows.count, "· inserted", inserts, "· drops", drops, "· no presentation", stats.warning)
+    try require(stats.warning.isEmpty && Double(rows.count) > duration * 58 && Double(inserts) > duration * 29,
+                "离屏采集或插帧速率不足")
 }
 
 func checkDemo() throws {
