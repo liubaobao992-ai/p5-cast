@@ -81,6 +81,8 @@ final class VideoFlow {
     private let worker = DispatchQueue(label: "veyra.video.interpolation", qos: .userInteractive)
     private let slots = DispatchSemaphore(value: 3)
     private var cadence = Cadence()
+    private var phaseProbe: CapturePhaseProbe?
+    private var phaseUnavailable = false
     private var previous: VideoFrame?
     private var processor: Interpolation?
     private var failed = false
@@ -102,12 +104,14 @@ final class VideoFlow {
             guard let self, self.frames.generation == epoch else { return }
             self.previous = nil
             self.cadence = Cadence()
+            self.phaseProbe = nil
             self.activeEpoch = epoch
         }
     }
     private func clearHistory() {
         previous = nil
         cadence = Cadence()
+        phaseProbe = nil
         previousOptions = nil
         processor = nil
         failed = false
@@ -129,8 +133,25 @@ final class VideoFlow {
                     previousOptions = options
                 }
                 let began = CACurrentMediaTime()
-                guard cadence.accept(frame.time.seconds, fps: options.fps, halfRate: options.half && options.interpolate && !failed) else { return }
-                if options.interpolate, !failed, let a = previous,
+                let half = options.half && options.interpolate && !failed
+                let due = cadence.accept(frame.time.seconds, fps: options.fps, halfRate: half)
+                var advance = false
+                if half && frame.liveCapture && !phaseUnavailable {
+                    if phaseProbe == nil {
+                        phaseProbe = CapturePhaseProbe()
+                        phaseUnavailable = phaseProbe == nil
+                    }
+                    let first = phaseProbe?.prefersCurrent(frame, fps: options.fps) == true
+                    if first, !due, let previous,
+                       (0.75...1.25).contains((frame.time.seconds-previous.time.seconds)*options.fps) {
+                        // This original is already one 60 Hz slot after the prior
+                        // output. No room here for a spurious 8 ms midpoint.
+                        cadence = Cadence()
+                        advance = cadence.accept(frame.time.seconds, fps: options.fps, halfRate: true)
+                    }
+                }
+                guard due || advance else { return }
+                if options.interpolate, !advance, !failed, let a = previous,
                    Cadence.canInterpolate(a.time.seconds, frame.time.seconds, fps: options.rate) {
                     do {
                         if processor == nil { processor = try factory(frame.width, frame.height) }

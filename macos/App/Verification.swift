@@ -234,3 +234,35 @@ func checkUHD() throws {
     let throughput = Double(n*2)/(ProcessInfo.processInfo.systemUptime - start)
     print(String(format: "QHD → 4K · %d pairs · %.1f processed frames/s offline · P95 %.2f ms per pair", n, throughput, elapsed.sorted()[Int(Double(n)*0.95)]))
 }
+
+// The first transport sample below is a second copy. Its next two samples
+// carry the same new image. Keeping all even slots would add a refresh.
+func checkFirstCopies() throws {
+    let pool = try PixelPool(width: 1280, height: 720)
+    let a = try testPattern(pool, offset: 0), b = try testPattern(pool, offset: 48)
+    for delayed in [true,false] {
+        let flow = VideoFlow()
+        var kept = [Int](), mids = 0
+        let options = FlowOptions(fps: 60, mode: .game, displayHz: 60)
+        var previous = -1.0
+        for i in 0..<42 {
+            let id = (i + (delayed ? 1 : 0))/2
+            var x = VideoFrame(id.isMultiple(of:2) ? a : b, time: CMTime(value:Int64(i),timescale:60))
+            x.liveCapture = true
+            flow.submit(x,options:options)
+            flow.drain()
+            while let f = flow.frames.pop() {
+                try require(f.time.seconds > previous, "首帧校正引起画面时间倒退")
+                if previous >= 0 { try require(abs(f.time.seconds - previous - 1.0/60) < 0.00001, "首帧校正破坏 60 Hz 节奏") }
+                previous = f.time.seconds
+                if f.generated { mids += 1 }
+                else { kept.append(Int((f.time.seconds*60).rounded())) }
+            }
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        let misaligned = kept.suffix(10).filter { $0.isMultiple(of:2) == delayed }
+        try require(misaligned.isEmpty, "选到了同一画面的第二份")
+        try require(mids == 20, "校正时少生成了中间帧")
+        print("First copy check",delayed,"slots",kept,"insertions",mids)
+    }
+}

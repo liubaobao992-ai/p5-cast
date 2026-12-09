@@ -17,6 +17,7 @@ struct VideoFrame {
     let time: CMTime
     let generated: Bool
     var trace: FrameStamp?
+    var liveCapture = false
     // The intermediate can retain its native NV12 surface until the Metal decode.
     var presentationSize: (width: Int, height: Int)?
     var displayWidth: Int { presentationSize?.width ?? width }

@@ -87,3 +87,23 @@ fragment float4 screenPixel(VertexOut in [[stage_in]], texture2d<float> image [[
     if (p.x > 0 && abs(in.uv.x-p.x) < p.y) return float4(1,.66,.32,1);
     return in.uv.x < p.x ? raw.sample(linearClamp,uv) : image.sample(linearClamp,uv);
 }
+
+// Read a sparse luma grid. Only a change count leaves the GPU.
+kernel void captureChanges(texture2d<float, access::read> a [[texture(0)]],
+                           texture2d<float, access::read> b [[texture(1)]],
+                           device uint *total [[buffer(0)]],
+                           uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup uint hits[256];
+    uint count = 0;
+    for (uint i = tid; i < 128 * 72; i += 256) {
+        uint2 pos = ((2 * uint2(i % 128, i / 128) + 1) * uint2(a.get_width(), a.get_height())) / uint2(256, 144);
+        count += abs(a.read(pos).r - b.read(pos).r) > (5.5f/255.0f);
+    }
+    hits[tid] = count;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint stride = 128; stride != 0; stride >>= 1) {
+        if (tid < stride) hits[tid] += hits[tid + stride];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (tid == 0) *total = hits[0];
+}

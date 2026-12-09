@@ -244,6 +244,7 @@ final class CaptureSource: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let time = CMSampleBufferGetPresentationTimeStamp(sample)
         let handler = lock.withLock { delivery }
         var picture = VideoFrame(p, time: time)
+        picture.liveCapture = true
         if LatencyProbe.enabled, let clock = capture.synchronizationClock {
             let host = clock.convertTime(time, to: CMClockGetHostTimeClock()).seconds
             picture.trace = FrameStamp(pts: host, arrival: arrival)

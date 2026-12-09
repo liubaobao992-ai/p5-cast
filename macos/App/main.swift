@@ -6,6 +6,7 @@ if arguments.contains("--self-test") {
         try checkInterpolation()
         try checkGPU()
         try checkFlow()
+        try checkFirstCopies()
         try checkDemo()
         if arguments.contains("--media-test") {
             try checkMedia()
