@@ -72,6 +72,9 @@ final class WindowCheck {
         }
         let drawableCount = (view.layer as? CAMetalLayer)?.maximumDrawableCount ?? 0
         record("fullscreen drawable \(size) · \(state.spatialNote) · buffer count \(drawableCount)")
+        if card && CommandLine.arguments.contains("--uhd") && state.spatialNote != "MetalFX · 3840×2160" {
+            finish(false,"expected actual 4K MetalFX output, got " + state.spatialNote); return
+        }
         let flow = state.flow
         let before = flow.metrics.snapshot()
         let previousDrops = flow.frames.dropped + before.skipped

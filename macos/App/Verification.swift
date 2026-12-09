@@ -158,7 +158,15 @@ func checkFlow() throws {
     guard let r0 = probe.frames.pop()?.trace, let ri = probe.frames.pop()?.trace, let r1 = probe.frames.pop()?.trace else { throw VideoError("timing trace missing") }
     try require(abs(ri.pts-(now-0.024)) < 0.00001 && ri.latest == r1.pts && ri.arrival == r1.arrival, "midpoint timing error")
     try require(r1.ready >= ri.ready && ri.ready > ri.began && ri.began >= ri.arrival && r0.ready <= r1.began, "frame timing order error")
-    print("Latency stamps · real VT midpoint and original frame trace OK")
+    let oldEpoch = probe.frames.generation
+    probe.submit(pa, options: config)
+    probe.resumeLivePresentation()
+    probe.drain()
+    try require(probe.frames.generation != oldEpoch && probe.frames.pop() == nil, "full-screen transition kept old frames")
+    probe.submit(pb, options: config)
+    probe.drain()
+    try require(probe.frames.pop()?.generated == false && probe.frames.pop() == nil, "transition interpolated against stale frames")
+    print("Latency stamps · real VT midpoint, live transition and original frame trace OK")
     print("Flow · ordered A/mid/B, timestamp reset, fallback, 60 Hz admission OK")
 }
 

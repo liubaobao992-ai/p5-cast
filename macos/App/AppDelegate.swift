@@ -88,7 +88,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidChangeScreenParameters(_ notification: Notification) { updateRefresh() }
     func windowDidChangeScreen(_ note: Notification) { updateRefresh() }
     func windowWillEnterFullScreen(_ note: Notification) { model.fullscreen = true }
-    func windowDidExitFullScreen(_ note: Notification) { model.fullscreen = false }
+    func windowDidEnterFullScreen(_ note: Notification) {
+        if model.kind == .card { model.flow.resumeLivePresentation() }
+    }
+    func windowDidExitFullScreen(_ note: Notification) {
+        model.fullscreen = false
+        if model.kind == .card { model.flow.resumeLivePresentation() }
+    }
     func windowDidFailToEnterFullScreen(_ window: NSWindow) { model.fullscreen = false }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ notification: Notification) {

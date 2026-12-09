@@ -94,6 +94,17 @@ final class VideoFlow {
         frames.reset()
         worker.async { [weak self] in self?.clearHistory() }
     }
+    // Drop the transition backlog. Do not interpolate across the gap, but keep
+    // the initialized processor for the unchanged capture format.
+    func resumeLivePresentation() {
+        let epoch = frames.reset()
+        worker.async { [weak self] in
+            guard let self, self.frames.generation == epoch else { return }
+            self.previous = nil
+            self.cadence = Cadence()
+            self.activeEpoch = epoch
+        }
+    }
     private func clearHistory() {
         previous = nil
         cadence = Cadence()
