@@ -1,0 +1,64 @@
+import Foundation
+import VeyraBridge
+
+// Veyra measures time in 100 ns ticks. Avoid converting invalid media timestamps.
+private func ticks(_ seconds: Double) -> Int64 {
+    Int64(clamping: Int((min(1e11, max(-1e11, seconds)) * 10_000_000).rounded()))
+}
+
+public final class Cadence {
+    private let handle = vr_cadence_new()
+    public init() {}
+    deinit { vr_cadence_delete(handle) }
+    public func accept(_ seconds: Double, fps: Double, halfRate: Bool) -> Bool {
+        seconds.isFinite && vr_accept(handle, ticks(seconds), fps, halfRate)
+    }
+    public static func canInterpolate(_ a: Double, _ b: Double, fps: Double) -> Bool {
+        guard fps.isFinite, fps > 0 else { return false }
+        return (0.45...1.65).contains((b - a) * fps)
+    }
+}
+
+/// Must be called under the owner's statistics lock, including resets.
+public final class EventRate {
+    private let handle = vr_rate_new()
+    public init() {}
+    deinit { vr_rate_delete(handle) }
+    public func reset(at time: Double) { vr_reset(handle, ticks(time)) }
+    public func mark(at time: Double) { vr_complete(handle, ticks(time)) }
+    public func value(at time: Double) -> Double { vr_value(handle, ticks(time)) }
+}
+
+/// A stream switch invalidates work already submitted on the processing queue.
+public final class PreviewQueue<Element> {
+    private let mutex = NSLock()
+    private var items: [Element] = []
+    private var epoch: UInt64 = 0
+    private var discarded = 0
+    private let limit: Int
+    public init(capacity: Int) { precondition(capacity > 0); limit = capacity }
+    public var generation: UInt64 { mutex.withLock { epoch } }
+    public var dropped: Int { mutex.withLock { discarded } }
+    @discardableResult public func reset() -> UInt64 {
+        mutex.withLock {
+            epoch &+= 1
+            discarded = 0
+            items.removeAll(keepingCapacity: true)
+            return epoch
+        }
+    }
+    @discardableResult public func push(_ item: Element, generation: UInt64) -> Bool {
+        mutex.withLock {
+            guard generation == epoch else { return false }
+            if items.count == limit {
+                items.removeFirst()
+                discarded += 1
+            }
+            items.append(item)
+            return true
+        }
+    }
+    public func pop() -> Element? {
+        mutex.withLock { items.isEmpty ? nil : items.removeFirst() }
+    }
+}

@@ -1,0 +1,47 @@
+import XCTest
+@testable import VeyraCore
+
+final class TimingTests: XCTestCase {
+    func testHalfRateOnlyWhenRequestedOnSixtyHz() {
+        for fps in [59.94, 60.0, 30.0, 24.0] {
+            for half in [true, false] {
+                let clock = Cadence()
+                let accepted = (0..<120).filter {
+                    clock.accept(Double($0) / fps, fps: fps, halfRate: half)
+                }
+                XCTAssertEqual(accepted.count, half && fps > 59 ? 60 : 120)
+                XCTAssertEqual(accepted.first, 0)
+            }
+        }
+    }
+    func testTimeDiscontinuities() {
+        XCTAssertTrue(Cadence.canInterpolate(1, 1.033, fps: 30))
+        XCTAssertFalse(Cadence.canInterpolate(1, 1, fps: 30))
+        XCTAssertFalse(Cadence.canInterpolate(1, 0.99, fps: 30))
+        XCTAssertFalse(Cadence.canInterpolate(1, 1.35, fps: 30))
+        XCTAssertFalse(Cadence.canInterpolate(1, .nan, fps: 30))
+        XCTAssertFalse(Cadence.canInterpolate(1, 1.067, fps: 30))
+    }
+    func testQueueIsBoundedAndSwitchedFramesAreRejected() {
+        let q = PreviewQueue<Int>(capacity: 3)
+        let old = q.generation
+        for i in 0...6 { q.push(i, generation: old) }
+        XCTAssertEqual(q.dropped, 4)
+        XCTAssertEqual(q.pop(), 4)
+        let current = q.reset()
+        XCTAssertFalse(q.push(7, generation: old))
+        XCTAssertNil(q.pop())
+        XCTAssertTrue(q.push(8, generation: current))
+        XCTAssertEqual(q.pop(), 8)
+        XCTAssertEqual(q.dropped, 0)
+    }
+    func testCompletionsExpireInsteadOfReportingTargetRate() {
+        let rate = EventRate()
+        rate.reset(at: 10)
+        for i in 1...30 { rate.mark(at: 10 + Double(i) / 30) }
+        XCTAssertEqual(rate.value(at: 11), 30)
+        XCTAssertEqual(rate.value(at: 12.5), 0)
+        rate.reset(at: 13)
+        XCTAssertEqual(rate.value(at: 14), 0)
+    }
+}
