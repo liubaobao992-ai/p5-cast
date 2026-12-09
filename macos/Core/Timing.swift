@@ -58,8 +58,17 @@ public final class PreviewQueue<Element> {
             return true
         }
     }
-    public func pop() -> Element? {
-        mutex.withLock { items.isEmpty ? nil : items.removeFirst() }
+    public func pop(livePair: Bool = false) -> Element? {
+        mutex.withLock {
+            // Leave one slot for jitter. If a whole pair has accumulated,
+            // catch up without separating the newest midpoint and original.
+            if livePair && items.count >= 4 {
+                let stale = (items.count - 2) / 2 * 2
+                items.removeFirst(stale)
+                discarded += stale
+            }
+            return items.isEmpty ? nil : items.removeFirst()
+        }
     }
 }
 

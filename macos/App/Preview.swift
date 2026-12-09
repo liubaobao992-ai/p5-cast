@@ -48,7 +48,8 @@ final class Presenter: NSObject, MTKViewDelegate {
             }
             state.pollMovie()
             let effects = state.effects, orientation = state.orientation
-            let next = flow.frames.pop()
+            let pairedCapture = state.kind == .card && state.options.interpolate
+            let next = flow.frames.pop(livePair: pairedCapture)
             let drawTime = CACurrentMediaTime()
             guard let frame = next ?? last,
                   next != nil || sizeChanged || lastSettings != effects || lastOrientation != orientation

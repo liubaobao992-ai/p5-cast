@@ -56,3 +56,22 @@ extension TimingTests {
         XCTAssertEqual(DisplayTiming.drawRate(hz: 60, source: 59.94, doubling: false), 60)
     }
 }
+
+extension TimingTests {
+    func testLivePairDropsOnlyAWholeStalePair() {
+        let q = PreviewQueue<Int>(capacity: 4)
+        let id = q.generation
+        for i in 0...3 { q.push(i, generation: id) }
+        XCTAssertEqual(q.pop(livePair: true), 2)
+        XCTAssertEqual(q.dropped, 2)
+        q.push(4, generation: id)
+        q.push(5, generation: id)
+        // A pending original and the following pair fit within one interval of jitter.
+        XCTAssertEqual(q.pop(livePair: true), 3)
+        XCTAssertEqual(q.pop(livePair: true), 4)
+        XCTAssertEqual(q.pop(livePair: true), 5)
+        XCTAssertNil(q.pop(livePair: true))
+        for i in 0...3 { q.push(i, generation: id) }
+        XCTAssertEqual(q.pop(), 0)
+    }
+}
