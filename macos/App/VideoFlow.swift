@@ -72,6 +72,11 @@ final class VideoFlow {
     typealias Factory = (Int, Int) throws -> Interpolation
     let frames = PreviewQueue<VideoFrame>(capacity: 4)
     let metrics = Metrics()
+    private let wakeLock = NSLock()
+    private var wake: (() -> Void)?
+    func onFramesReady(_ callback: (() -> Void)?) {
+        wakeLock.withLock { wake = callback }
+    }
     private let factory: Factory
     private let worker = DispatchQueue(label: "veyra.video.interpolation", qos: .userInteractive)
     private let slots = DispatchSemaphore(value: 3)
@@ -137,7 +142,10 @@ final class VideoFlow {
                 var original = frame
                 original.trace?.began = began
                 original.trace?.ready = CACurrentMediaTime()
-                frames.push(original, generation: epoch)
+                if frames.push(original, generation: epoch) {
+                    let signal = wakeLock.withLock { wake }
+                    signal?()
+                }
             }
         }
     }

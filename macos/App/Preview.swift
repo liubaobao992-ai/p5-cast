@@ -3,7 +3,7 @@ import MetalKit
 import VeyraCore
 
 struct Preview: NSViewRepresentable {
-    let session: Session
+    @ObservedObject var session: Session
     func makeCoordinator() -> Presenter { Presenter(session) }
     func makeNSView(context: Context) -> MTKView {
         let view = MTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
@@ -19,6 +19,7 @@ struct Preview: NSViewRepresentable {
     func updateNSView(_ view: MTKView, context: Context) {
         let rate = DisplayTiming.drawRate(hz: session.displayHz, source: session.options.rate, doubling: session.options.interpolate)
         if view.preferredFramesPerSecond != rate { view.preferredFramesPerSecond = rate }
+        context.coordinator.configure(view)
     }
 }
 
@@ -32,7 +33,31 @@ final class Presenter: NSObject, MTKViewDelegate {
     private var lastOrientation = (0,false)
     private let gpuSlots = DispatchSemaphore(value: 3)
 
+    private weak var drivenFlow: VideoFlow?
     init(_ state: Session) { self.state = state }
+
+    // For a live pair the camera already supplies the clock. Don't wait
+    // for another display-link callback after the interpolation completes.
+    func configure(_ view: MTKView) {
+        let options = state.options
+        let direct = DisplayTiming.lowDelay(live: state.kind == .card, rate: options.rate,
+                                            doubling: options.interpolate, hz: state.displayHz)
+        let flow = direct ? state.flow : nil
+        guard drivenFlow !== flow || view.isPaused != direct else { return }
+        drivenFlow?.onFramesReady(nil)
+        drivenFlow = flow
+        view.isPaused = direct
+        if let flow {
+            flow.onFramesReady { [weak self, weak view, weak flow] in
+                DispatchQueue.main.async {
+                    guard let self, let view, let flow, self.drivenFlow === flow,
+                          self.state.flow === flow, view.isPaused else { return }
+                    view.draw()
+                    view.draw()
+                }
+            }
+        }
+    }
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { sizeChanged = true }
     func draw(in view: MTKView) {
         autoreleasepool {

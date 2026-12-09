@@ -148,9 +148,13 @@ func checkFlow() throws {
     pa.trace = FrameStamp(pts: now-0.04, arrival: now-0.035)
     pb.trace = FrameStamp(pts: now-0.008, arrival: now-0.003)
     let probe = VideoFlow()
+    var deliveredGroups = 0
+    probe.onFramesReady { deliveredGroups += 1 }
     probe.submit(pa, options: config)
     probe.submit(pb, options: config)
     probe.drain()
+    try require(deliveredGroups == 2, "every input group must wake the preview once")
+    probe.onFramesReady(nil)
     guard let r0 = probe.frames.pop()?.trace, let ri = probe.frames.pop()?.trace, let r1 = probe.frames.pop()?.trace else { throw VideoError("timing trace missing") }
     try require(abs(ri.pts-(now-0.024)) < 0.00001 && ri.latest == r1.pts && ri.arrival == r1.arrival, "midpoint timing error")
     try require(r1.ready >= ri.ready && ri.ready > ri.began && ri.began >= ri.arrival && r0.ready <= r1.began, "frame timing order error")
