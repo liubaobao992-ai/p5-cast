@@ -1,0 +1,151 @@
+import Foundation
+import CoreMedia
+import CoreVideo
+import VideoToolbox
+
+struct VideoError: LocalizedError {
+    let detail: String
+    init(_ message: String) { detail = message }
+    var errorDescription: String? { detail }
+}
+
+let videoNV12 = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+
+struct VideoFrame {
+    let buffer: CVPixelBuffer
+    let time: CMTime
+    let generated: Bool
+    init(_ buffer: CVPixelBuffer, time: CMTime, generated: Bool = false) {
+        self.buffer = buffer
+        self.time = time
+        self.generated = generated
+    }
+    var width: Int { CVPixelBufferGetWidth(buffer) }
+    var height: Int { CVPixelBufferGetHeight(buffer) }
+}
+
+final class PixelPool {
+    private let pool: CVPixelBufferPool
+    init(width: Int, height: Int, attributes: [String: Any] = [:]) throws {
+        var spec = attributes
+        spec[kCVPixelBufferWidthKey as String] = width
+        spec[kCVPixelBufferHeightKey as String] = height
+        spec[kCVPixelBufferPixelFormatTypeKey as String] = videoNV12
+        spec[kCVPixelBufferMetalCompatibilityKey as String] = true
+        spec[kCVPixelBufferIOSurfacePropertiesKey as String] = [:] as [String: Any]
+        var result: CVPixelBufferPool?
+        let code = CVPixelBufferPoolCreate(nil, nil, spec as CFDictionary, &result)
+        guard code == kCVReturnSuccess, let result else { throw VideoError("无法建立视频缓冲池（\(code)）") }
+        pool = result
+    }
+    func make() throws -> CVPixelBuffer {
+        var result: CVPixelBuffer?
+        let limit = [kCVPixelBufferPoolAllocationThresholdKey: 12] as CFDictionary
+        let code = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool, limit, &result)
+        guard code == kCVReturnSuccess, let result else { throw VideoError("视频缓冲区忙（\(code)）") }
+        return result
+    }
+}
+
+/// Owned by the serial video worker. VideoToolbox owns its command queue.
+private final class NativePair {
+    private let processor = VTFrameProcessor()
+    private let pool: PixelPool
+    private let width: Int, height: Int
+
+    init(width: Int, height: Int) throws {
+        self.width = width
+        self.height = height
+        guard VTLowLatencyFrameInterpolationConfiguration.isSupported,
+              let config = VTLowLatencyFrameInterpolationConfiguration(
+                frameWidth: width, frameHeight: height, numberOfInterpolatedFrames: 1)
+        else { throw VideoError("此设备不支持 \(width)×\(height) 低延迟插帧") }
+        pool = try PixelPool(width: width, height: height, attributes: config.destinationPixelBufferAttributes)
+        try processor.startSession(configuration: config)
+    }
+    deinit { processor.endSession() }
+
+    private final class Completion: @unchecked Sendable {
+        let ready = DispatchSemaphore(value: 0)
+        var error: Error?
+    }
+
+    func midpoint(_ a: VideoFrame, _ b: VideoFrame) throws -> VideoFrame {
+        guard a.width == width, b.width == width, a.height == height, b.height == height,
+              CVPixelBufferGetPixelFormatType(a.buffer) == videoNV12,
+              CVPixelBufferGetPixelFormatType(b.buffer) == videoNV12,
+              b.time > a.time else { throw VideoError("参考帧格式或时间不连续") }
+        let t = CMTimeAdd(a.time, CMTimeMultiplyByRatio(CMTimeSubtract(b.time, a.time), multiplier: 1, divisor: 2))
+        let output = try pool.make()
+        CVBufferPropagateAttachments(b.buffer, output)
+        guard let before = VTFrameProcessorFrame(buffer: a.buffer, presentationTimeStamp: a.time),
+              let current = VTFrameProcessorFrame(buffer: b.buffer, presentationTimeStamp: b.time),
+              let target = VTFrameProcessorFrame(buffer: output, presentationTimeStamp: t),
+              let params = VTLowLatencyFrameInterpolationParameters(sourceFrame: current, previousFrame: before,
+                interpolationPhase: [0.5], destinationFrames: [target])
+        else { throw VideoError("VideoToolbox 无法使用当前帧") }
+        let completion = Completion()
+        processor.process(parameters: params) { _, error in
+            completion.error = error
+            withExtendedLifetime(params) {}
+            completion.ready.signal()
+        }
+        guard completion.ready.wait(timeout: .now() + 2) == .success else { throw VideoError("插帧超时") }
+        if let error = completion.error { throw error }
+        return VideoFrame(output, time: t, generated: true)
+    }
+}
+
+// The configuration initializer accepts some sizes the processor cannot run.
+// Only the synthesized image passes through a reduced-size inference surface.
+// The camera and decoder originals reach Metal at their full resolution.
+final class Interpolation {
+    private let native: NativePair
+    private let small: PixelPool?
+    private let originalSize: PixelPool?
+    private var transfer: VTPixelTransferSession?
+    private var cached: (source: VideoFrame, reduced: VideoFrame)?
+    let modelWidth: Int, modelHeight: Int
+
+    init(width: Int, height: Int) throws {
+        typealias VT = VTLowLatencyFrameInterpolationConfiguration
+        var dimension = 1920, pixels = 1920 * 1080
+        if #available(macOS 27, *) {
+            dimension = VT.maximumDimension(forSpatialScaleFactor: 1) ?? dimension
+            pixels = VT.maximumPixelCount(forSpatialScaleFactor: 1) ?? pixels
+        }
+        guard width > 0, height > 0, width <= 16384, height <= 16384 else { throw VideoError("无效的画面尺寸") }
+        let ratio = min(1, Double(dimension) / Double(max(width, height)), sqrt(Double(pixels)/Double(width*height)))
+        modelWidth = Int(Double(width) * ratio / 2) * 2
+        modelHeight = Int(Double(height) * ratio / 2) * 2
+        guard modelWidth > 0, modelHeight > 0 else { throw VideoError("当前设备没有可用的插帧尺寸") }
+        native = try NativePair(width: modelWidth, height: modelHeight)
+        if modelWidth != width || modelHeight != height {
+            small = try PixelPool(width: modelWidth, height: modelHeight)
+            originalSize = try PixelPool(width: width, height: height)
+            guard VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &transfer) == noErr
+            else { throw VideoError("无法创建系统缩放器") }
+        } else {
+            small = nil
+            originalSize = nil
+        }
+    }
+    deinit { if let transfer { VTPixelTransferSessionInvalidate(transfer) } }
+    private func resize(_ frame: VideoFrame, _ target: PixelPool) throws -> VideoFrame {
+        guard let transfer else { throw VideoError("缩放器不可用") }
+        let output = try target.make()
+        let status = VTPixelTransferSessionTransferImage(transfer, from: frame.buffer, to: output)
+        guard status == noErr else { throw VideoError("视频缩放失败（\(status)）") }
+        return VideoFrame(output, time: frame.time, generated: frame.generated)
+    }
+    func midpoint(_ a: VideoFrame, _ b: VideoFrame) throws -> VideoFrame {
+        guard let small, let originalSize else { return try native.midpoint(a, b) }
+        let first: VideoFrame
+        if let cached, cached.source.buffer === a.buffer && cached.source.time == a.time {
+            first = cached.reduced
+        } else { first = try resize(a, small) }
+        let last = try resize(b, small)
+        cached = (b, last)
+        return try resize(native.midpoint(first, last), originalSize)
+    }
+}

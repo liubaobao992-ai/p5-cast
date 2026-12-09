@@ -7,6 +7,7 @@ let package = Package(
     targets: [
         .target(name: "VeyraBridge", path: "Bridge"),
         .target(name: "VeyraCore", dependencies: ["VeyraBridge"], path: "Core"),
+        .executableTarget(name: "Veyra", dependencies: ["VeyraCore", "VeyraBridge"], path: "App", resources: [.copy("Enhance.metal")]),
         .testTarget(name: "TimingTests", dependencies: ["VeyraCore"], path: "Tests")
     ],
     swiftLanguageModes: [.v5],
