@@ -165,9 +165,19 @@ final class CaptureSource: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                     guard capture.canAddOutput(video) else { throw VideoError("无法添加视频输出") }
                     capture.addOutput(video)
                     guard video.availableVideoPixelFormatTypes.contains(videoNV12) else { throw VideoError("当前模式不支持 NV12，请切换采集格式") }
-                    video.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: videoNV12,
-                                           kCVPixelBufferMetalCompatibilityKey as String: true,
-                                           kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]]
+                    // On this card the native 1440p60 buffers are already NV12
+                    // IOSurfaces. Re-requesting the same format can buffer a
+                    // frame and re-time the stream. Keep conversion elsewhere.
+                    let native = device.localizedName == "VS009M1" &&
+                        mode.width == 2560 && mode.height == 1440 && abs(mode.fps - 60) < 1 &&
+                        CMFormatDescriptionGetMediaSubType(mode.format.formatDescription) == videoNV12
+                    if native {
+                        video.videoSettings = [:]
+                    } else {
+                        video.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: videoNV12,
+                                               kCVPixelBufferMetalCompatibilityKey as String: true,
+                                               kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]]
+                    }
                     video.alwaysDiscardsLateVideoFrames = true
                     video.setSampleBufferDelegate(self, queue: samples)
                     if let audio {
