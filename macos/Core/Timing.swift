@@ -58,11 +58,15 @@ public final class PreviewQueue<Element> {
             return true
         }
     }
-    public func pop(livePair: Bool = false) -> Element? {
+    public func pop(livePair: Bool = false, liveSingle: Bool = false) -> Element? {
         mutex.withLock {
-            // Leave one slot for jitter. If a whole pair has accumulated,
-            // catch up without separating the newest midpoint and original.
-            if livePair && items.count >= 4 {
+            if liveSingle && items.count >= 2 {
+                let stale = items.count - 1
+                items.removeFirst(stale)
+                discarded += stale
+            } else if livePair && items.count >= 4 {
+                // Leave one slot for jitter. If a whole pair has accumulated,
+                // catch up without separating the newest midpoint and original.
                 let stale = (items.count - 2) / 2 * 2
                 items.removeFirst(stale)
                 discarded += stale
@@ -74,7 +78,19 @@ public final class PreviewQueue<Element> {
 
 public enum DisplayTiming {
     public static func lowDelay(live: Bool, rate: Double, doubling: Bool, hz: Double) -> Bool {
-        live && doubling && (29.5...30.5).contains(rate) && (59...61).contains(hz)
+        let sixty = (59...61).contains(hz)
+        let oneTwenty = (118...122).contains(hz)
+        return live && doubling && (29.5...30.5).contains(rate) && (sixty || oneTwenty)
+    }
+
+    /// Pace a 30->60 live pair across two refreshes on a 120 Hz panel.
+    public static func minimumPresentationDuration(live: Bool, rate: Double,
+                                                   doubling: Bool, hz: Double) -> Double? {
+        guard lowDelay(live: live, rate: rate, doubling: doubling, hz: hz),
+              (118...122).contains(hz), rate.isFinite, rate > 0 else { return nil }
+        // Keep slack below one 120 Hz period so WindowServer does not round
+        // this to a full period and produce a 25 ms catch-up interval.
+        return max(0, 1.0 / (rate * 2.0) - 0.002)
     }
 
     /// Mirrored displays share one view. Avoid generating intermediates that the

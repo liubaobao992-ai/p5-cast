@@ -30,22 +30,33 @@ final class ReferenceScaler {
         return code == kCVReturnSuccess ? cv : nil
     }
 
-    func scale(_ input: CVPixelBuffer, to output: CVPixelBuffer) -> Bool {
+    // Keep the camera IOSurface and both plane views alive until the last
+    // Metal consumer finishes, even if the worker's timeout expires.
+    struct Submission {
+        let input: CVPixelBuffer
+        let command: MTLCommandBuffer
+        let surfaces: [CVMetalTexture]
+    }
+    func encode(_ input: CVPixelBuffer, to output: CVPixelBuffer) -> Submission? {
         guard CVPixelBufferGetPixelFormatType(input) == videoNV12,
               CVPixelBufferGetPixelFormatType(output) == videoNV12,
-              let command = queue.makeCommandBuffer() else { return false }
+              let command = queue.makeCommandBuffer() else { return nil }
         var surfaces: [CVMetalTexture] = []
         for i in 0..<2 {
             guard let src = plane(input, i, output: false), let dst = plane(output, i, output: true),
-                  let a = CVMetalTextureGetTexture(src), let b = CVMetalTextureGetTexture(dst) else { return false }
+                  let a = CVMetalTextureGetTexture(src), let b = CVMetalTextureGetTexture(dst) else { return nil }
             surfaces += [src,dst]
             filters[i].encode(commandBuffer: command, sourceTexture: a, destinationTexture: b)
         }
-        command.commit()
-        command.waitUntilCompleted()
-        withExtendedLifetime(surfaces) {}
-        guard command.status == .completed else { return false }
         CVBufferPropagateAttachments(input, output)
-        return true
+        CVMetalTextureCacheFlush(cache, 0)
+        return Submission(input: input, command: command, surfaces: surfaces)
+    }
+    func scale(_ input: CVPixelBuffer, to output: CVPixelBuffer) -> Bool {
+        guard let step = encode(input, to: output) else { return false }
+        step.command.commit()
+        step.command.waitUntilCompleted()
+        withExtendedLifetime(step) {}
+        return step.command.status == .completed
     }
 }

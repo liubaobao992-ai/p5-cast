@@ -45,6 +45,7 @@ final class DemoScene {
         encoder.endEncoding()
         cmd.commit()
         withExtendedLifetime(references) { cmd.waitUntilCompleted() }
+        CVMetalTextureCacheFlush(cache, 0)
         if let error = cmd.error { throw error }
         return VideoFrame(pixel, time: CMTime(value: index, timescale: 30))
     }

@@ -1,3 +1,35 @@
+<div align="center">
+
+<img src="macos/Assets/p5cast-app-icon.png" alt="P5 Cast App Icon" width="128">
+
+# P5 Cast
+
+**Native Apple Silicon Low-Latency Console Capture & 2560×1440 Motion-Extrapolation App (`macOS 26+`)**
+
+*Forked from [Likely7/Veyra-NRVideo](https://github.com/Likely7/Veyra-NRVideo) (`GPL-3.0`) · Rebranded & optimized for 60 Hz PS5 / USB Capture Cards*
+
+[📖 macOS Guide & Build Instructions](docs/MACOS.md) · [🇨🇳 简体中文](README_CN.md) · [⚖️ GPL-3.0 License](LICENSE) · [📄 Notices](NOTICE.md)
+
+</div>
+
+### Key Features of P5 Cast (macOS v3)
+- **Native 2560×1440 Forward Motion Extrapolation (`Extrapolator v3`)**: Zero-lookahead original frames presented immediately (`~22.7 ms` in-app on 60 Hz display) while an async Metal optical-flow pipeline (`Y + Cb + Cr + gradient + Soft Census`, `L3/L2` spatial PatchMatch propagation, 3-frame temporal prior & acceleration damping, decoupled confidence anti-ghosting, 16-tap Bicubic Catmull-Rom) synthesizes native `2560×1440` extrapolated frames in `~4.6 ms` on M3 Ultra.
+- **Single-Frame 60 Hz Pacing**: Releases original frames immediately upon capture arrival and releases extrapolated `+0.5` frames on the alternating 60 Hz transport slot — eliminating paired-frame queuing (`59.91 FPS`, `0` drops in 2K fullscreen benchmark).
+- **Static HUD & Chroma Protection + CAS**: Locks stationary high-contrast HUD luma & chroma edges at native 2K, uses Joint Luma-Guided chroma upsampling on 4:2:0 NV12, and applies Contrast-Adaptive Sharpening (CAS) + MetalFX Spatial 4K upscaling (`⌥⌘2` for 2K / `⌥⌘4` for 4K).
+- **Quick Build**:
+  ```sh
+  cmake -S . -B ../build-mac -DCMAKE_BUILD_TYPE=Release
+  cmake --build ../build-mac -j 2
+  ctest --test-dir ../build-mac --output-on-failure
+  cmake --install ../build-mac --prefix "$PWD/.."
+  open "../P5 Cast.app"
+  ```
+
+---
+
+<details>
+<summary><strong>Upstream Cross-Platform Repository Documentation (Windows / Linux — Likely7/Veyra-NRVideo)</strong></summary>
+
 > [!WARNING]
 > **Veyra 防骗公告 / Download security alert**
 >
@@ -273,3 +305,5 @@ Original code: [GPL-3.0](LICENSE) with GPL-3.0 Section 7 additional SDK linking 
 </p>
 
 The left QR code is for optional WeChat donations. The right QR code joins Veyra DLSS5 QQ group 2 (1135616840).
+
+</details>

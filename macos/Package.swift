@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "VeyraMac",
+    name: "P5CastMac",
     platforms: [.macOS(.v26)],
     targets: [
         .target(name: "VeyraBridge", path: "Bridge"),
         .target(name: "VeyraCore", dependencies: ["VeyraBridge"], path: "Core"),
-        .executableTarget(name: "Veyra", dependencies: ["VeyraCore", "VeyraBridge"], path: "App", resources: [.copy("Enhance.metal"), .copy("Valley.metal")]),
+        .executableTarget(name: "P5Cast", dependencies: ["VeyraCore", "VeyraBridge"], path: "App", resources: [.copy("Enhance.metal"), .copy("Extrapolate.metal"), .copy("Valley.metal")]),
         .testTarget(name: "TimingTests", dependencies: ["VeyraCore"], path: "Tests")
     ],
     swiftLanguageModes: [.v5],

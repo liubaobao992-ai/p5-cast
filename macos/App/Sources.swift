@@ -129,15 +129,16 @@ final class CaptureSource: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     private let capture = AVCaptureSession()
-    private static let setupQueue = DispatchQueue(label: "veyra.capture.setup", qos: .userInitiated)
+    private static let setupQueue = DispatchQueue(label: "p5cast.capture.setup", qos: .userInitiated)
     private var config: DispatchQueue { Self.setupQueue }
-    private let samples = DispatchQueue(label: "veyra.capture.samples", qos: .userInteractive)
+    private let samples = DispatchQueue(label: "p5cast.capture.samples", qos: .userInteractive)
     private let video = AVCaptureVideoDataOutput()
     private var observers = [NSObjectProtocol]()
     private var delivery: ((VideoFrame) -> Void)?
     private let lock = NSLock()
     private var stopped = false
     private var restore: (() -> Void)?
+    private var audioPreview: AVCaptureAudioPreviewOutput?
 
     func start(_ device: AVCaptureDevice, mode: CaptureMode, audio: AVCaptureDevice?,
                receive: @escaping (VideoFrame) -> Void, error report: @escaping (String) -> Void) {
@@ -153,7 +154,7 @@ final class CaptureSource: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 guard !lock.withLock({ stopped }) else { return }
                 guard !device.isInUseByAnotherApplication else { throw VideoError("采集卡正被其他应用使用，释放设备后重试") }
                 guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
-                    throw VideoError("请在系统设置的「隐私与安全性 → 相机」允许 Veyra")
+                    throw VideoError("请在系统设置的「隐私与安全性 → 相机」允许 P5 Cast")
                 }
                 let oldFormat = device.activeFormat
                 let oldMinimum = device.activeVideoMinFrameDuration, oldMaximum = device.activeVideoMaxFrameDuration
@@ -189,6 +190,7 @@ final class CaptureSource: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                         guard capture.canAddOutput(monitor) else { throw VideoError("无法启动声音监听") }
                         capture.addOutput(monitor)
                         monitor.volume = 0.7
+                        audioPreview = monitor
                     }
                     capture.commitConfiguration()
                 } catch {
@@ -225,11 +227,17 @@ final class CaptureSource: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             } catch { fail(error.localizedDescription) }
         }
     }
+    func setMuted(_ muted: Bool) {
+        config.async { [weak self] in
+            self?.audioPreview?.volume = muted ? 0 : 0.7
+        }
+    }
     func stop() {
         lock.withLock { stopped = true; delivery = nil }
         config.async { [self] in
             video.setSampleBufferDelegate(nil, queue: nil)
             if capture.isRunning { capture.stopRunning() }
+            audioPreview = nil
             for observer in observers { NotificationCenter.default.removeObserver(observer) }
             observers.removeAll()
             restore?()
@@ -245,7 +253,7 @@ final class CaptureSource: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let handler = lock.withLock { delivery }
         var picture = VideoFrame(p, time: time)
         picture.liveCapture = true
-        if LatencyProbe.enabled, let clock = capture.synchronizationClock {
+        if let clock = capture.synchronizationClock {
             let host = clock.convertTime(time, to: CMClockGetHostTimeClock()).seconds
             picture.trace = FrameStamp(pts: host, arrival: arrival)
         }

@@ -2,11 +2,13 @@ import AppKit
 import SwiftUI
 import VeyraCore
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     private let model = Session()
     private var mainWindow: NSWindow?
     private var clock: Timer?
     private var keys: Any?
+    private var mouseMoves: Any?
+    private var hideCursorTimer: Timer?
     private var pendingFile: URL?
     private var check: WindowCheck?
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -17,10 +19,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
                               styleMask: [.titled,.resizable,.closable,.miniaturizable,.fullSizeContentView],
                               backing: .buffered, defer: false)
-        window.title = "Veyra"
+        window.title = "P5 Cast"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
+        window.isOpaque = true
         window.backgroundColor = .black
         window.minSize = NSSize(width: 908,height: 550)
         window.collectionBehavior = [.fullScreenPrimary]
@@ -32,7 +35,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.contentView = hosting
         let args = CommandLine.arguments
         let preferred: NSScreen?
-        if args.contains("--uhd") {
+        if args.contains("--hz120") {
+            preferred = NSScreen.screens.first { $0.maximumFramesPerSecond >= 120 }
+        } else if args.contains("--uhd") || args.contains("--qhd") {
             preferred = NSScreen.screens.first { screen in
                 screen.frame.width * screen.backingScaleFactor >= 3840 &&
                 screen.frame.height * screen.backingScaleFactor >= 2160
@@ -59,6 +64,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             default: return event
             }
             return nil
+        }
+        if !VeyraLaunch.isAutomation {
+            mouseMoves = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+                self?.handleMouseMoved(event)
+                return event
+            }
         }
         if args.contains("--window-test") || args.contains("--live-test") {
             check = WindowCheck(model, window: window, card: args.contains("--live-test"))
@@ -87,20 +98,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func applicationDidChangeScreenParameters(_ notification: Notification) { updateRefresh() }
     func windowDidChangeScreen(_ note: Notification) { updateRefresh() }
-    func windowWillEnterFullScreen(_ note: Notification) { model.fullscreen = true }
+    func windowWillEnterFullScreen(_ note: Notification) {
+        model.enteringLiveFullscreen = model.kind == .card && model.fullscreenMode.lowLatency
+        model.fullscreen = true
+    }
     func windowDidEnterFullScreen(_ note: Notification) {
+        model.enteringLiveFullscreen = false
         if model.kind == .card { model.flow.resumeLivePresentation() }
+        scheduleCursorHide()
     }
     func windowDidExitFullScreen(_ note: Notification) {
+        cancelCursorHide()
+        let before = model.options
         model.fullscreen = false
-        if model.kind == .card { model.flow.resumeLivePresentation() }
+        if model.kind == .card && model.options == before { model.flow.resumeLivePresentation() }
     }
-    func windowDidFailToEnterFullScreen(_ window: NSWindow) { model.fullscreen = false }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        cancelCursorHide()
+        model.enteringLiveFullscreen = false
+        model.fullscreen = false
+    }
+    func windowDidResignKey(_ notification: Notification) { cancelCursorHide() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        if model.fullscreen { scheduleCursorHide() }
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ notification: Notification) {
         clock?.invalidate()
         if let keys { NSEvent.removeMonitor(keys) }
+        if let mouseMoves { NSEvent.removeMonitor(mouseMoves) }
+        cancelCursorHide()
         model.stop(wait: true)
+    }
+    private var cursorHidingEligible: Bool {
+        !VeyraLaunch.isAutomation && model.fullscreen && model.kind != .idle && mainWindow?.isKeyWindow == true
+    }
+    private func handleMouseMoved(_ event: NSEvent) {
+        guard event.window === mainWindow, cursorHidingEligible else {
+            cancelCursorHide()
+            return
+        }
+        scheduleCursorHide()
+    }
+    private func scheduleCursorHide() {
+        guard cursorHidingEligible else {
+            cancelCursorHide()
+            return
+        }
+        hideCursorTimer?.invalidate()
+        hideCursorTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.hideCursorTimer = nil
+            if self.cursorHidingEligible { NSCursor.setHiddenUntilMouseMoves(true) }
+        }
+    }
+    private func cancelCursorHide() {
+        hideCursorTimer?.invalidate()
+        hideCursorTimer = nil
+        NSCursor.setHiddenUntilMouseMoves(false)
     }
     private func installMenu() {
         let bar = NSMenu()
@@ -118,11 +173,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             item.keyEquivalentModifierMask = flags
             item.target = self
         }
-        let app = menu("Veyra")
-        app.addItem(withTitle: "关于 Veyra", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let app = menu("P5 Cast")
+        app.addItem(withTitle: "关于 P5 Cast", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
-        app.addItem(withTitle: "隐藏 Veyra", action: #selector(NSApplication.hide(_:)),keyEquivalent: "h")
-        app.addItem(withTitle: "退出 Veyra",action: #selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        app.addItem(withTitle: "隐藏 P5 Cast", action: #selector(NSApplication.hide(_:)),keyEquivalent: "h")
+        app.addItem(withTitle: "退出 P5 Cast",action: #selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         let file = menu("文件")
         add(file,"打开视频…","o",#selector(openMovie))
         add(file,"选择采集卡…","k",#selector(card))
@@ -133,7 +188,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let view = menu("显示")
         add(view,"显示或隐藏画面调整","i",#selector(inspector))
         add(view,"切换原图对照","c",#selector(compare),[.command,.option])
-        add(view,"显示或隐藏全屏统计","s",#selector(stats),[.command,.option])
+        add(view,"显示详细统计","s",#selector(stats(_:)),[.command,.option])
+        view.addItem(.separator())
+        for (mode, title, shortcut) in [(CaptureFullscreenMode.uhd, "采集卡 4K 低延迟全屏", "4"),
+                                       (.qhd, "采集卡 2K 低延迟全屏", "2"),
+                                       (.native, "采集卡原生全屏（优先插帧画质）", "")] {
+            let item = view.addItem(withTitle: title, action: #selector(selectFullscreenMode(_:)), keyEquivalent: shortcut)
+            item.representedObject = mode.rawValue
+            item.keyEquivalentModifierMask = [.command, .option]
+            item.state = model.fullscreenMode == mode ? .on : .off
+            item.target = self
+        }
+        view.addItem(.separator())
         add(view,"进入或退出全屏","f",#selector(fullscreen),[.command,.control])
         let windows = menu("窗口")
         windows.addItem(withTitle:"最小化",action:#selector(NSWindow.performMiniaturize(_:)),keyEquivalent:"m")
@@ -145,6 +211,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func stop() { model.stop() }
     @objc private func inspector() { model.inspector.toggle() }
     @objc private func compare() { model.effects.bypass = false; model.effects.compare.toggle() }
-    @objc private func stats() { model.showStats.toggle() }
+    @objc private func stats(_ sender: NSMenuItem) {
+        model.showStats.toggle()
+        sender.state = model.showStats ? .on : .off
+    }
+    @objc private func selectFullscreenMode(_ sender: NSMenuItem) {
+        if let value = sender.representedObject as? String, let mode = CaptureFullscreenMode(rawValue: value) {
+            model.fullscreenMode = mode
+        }
+    }
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(selectFullscreenMode(_:)),
+           let value = menuItem.representedObject as? String {
+            menuItem.state = model.fullscreenMode.rawValue == value ? .on : .off
+        } else if menuItem.action == #selector(stats(_:)) {
+            menuItem.state = model.showStats ? .on : .off
+        }
+        return true
+    }
     @objc private func fullscreen() { mainWindow?.toggleFullScreen(nil) }
 }

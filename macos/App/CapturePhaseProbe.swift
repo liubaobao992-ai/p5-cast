@@ -42,8 +42,17 @@ final class CapturePhaseProbe {
         return cv
     }
 
+    func reset() {
+        preceding = nil
+        pending = nil
+        index = 0
+        phase = FirstCopyPhase()
+        CVMetalTextureCacheFlush(cache, 0)
+    }
+
     func prefersCurrent(_ current: VideoFrame, fps: Double) -> Bool {
         defer { preceding = current; index += 1 }
+        if index.isMultiple(of: 60) { CVMetalTextureCacheFlush(cache, 0) }
         let adjacent = preceding.map { last in
             current.width == last.width && current.height == last.height &&
                 (0.75...1.25).contains((current.time.seconds - last.time.seconds) * fps)

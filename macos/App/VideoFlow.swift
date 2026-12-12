@@ -12,6 +12,8 @@ struct FlowOptions: Equatable {
     var fps: Double
     var mode: FrameMode
     var displayHz: Double
+    var fastLive = false
+    var extrapolate = false
     var half: Bool { mode == .game && (59...61).contains(fps) }
     var rate: Double { half ? fps / 2 : fps }
     var interpolate: Bool { mode != .original && rate >= 15 && rate * 2 <= displayHz + 1.0 }
@@ -22,6 +24,8 @@ struct Report {
     var width = 0, height = 0, skipped = 0
     var warning = ""
     var gpuMS = 0.0
+    var totalMS = 0.0, captureMS = 0.0, processMS = 0.0, presentMS = 0.0
+    var outputWidth = 0, outputHeight = 0, drops = 0
     var inserted = 0, displayed = 0, shownInserts = 0
 }
 
@@ -29,6 +33,7 @@ final class Metrics {
     private let lock = NSLock()
     private let incoming = EventRate(), inserted = EventRate(), sent = EventRate(), shown = EventRate()
     private var data = Report()
+    private var presentedObserver: ((Double) -> Void)?
     init() {
         let start = CACurrentMediaTime()
         for r in [incoming, inserted, sent, shown] { r.reset(at: start) }
@@ -44,13 +49,47 @@ final class Metrics {
     func warn(_ message: String) { lock.withLock { data.warning = message } }
     func generated() { lock.withLock { inserted.mark(at: CACurrentMediaTime()); data.inserted += 1 } }
     func submitted() { lock.withLock { sent.mark(at: CACurrentMediaTime()) } }
-    func presented(_ time: Double, generated: Bool) {
+    func presented(_ time: Double, generated: Bool,
+                   totalMS: Double = 0, captureMS: Double = 0,
+                   processMS: Double = 0, presentMS: Double = 0,
+                   interpolating: Bool = true) {
         guard time > 0 && time.isFinite else { return }
+        var observer: ((Double) -> Void)?
         lock.withLock {
             shown.mark(at: time)
             data.displayed += 1
             if generated { data.shownInserts += 1 }
+            smooth(&data.totalMS, with: totalMS, upperBound: 500)
+            smooth(&data.captureMS, with: captureMS, upperBound: 500)
+            if !generated && !interpolating { data.processMS = 0 }
+            else { smooth(&data.processMS, with: processMS, upperBound: 500) }
+            smooth(&data.presentMS, with: presentMS, upperBound: 500)
+            observer = presentedObserver
         }
+        observer?(time)
+    }
+    func resetLatency() {
+        lock.withLock {
+            data.totalMS = 0
+            data.captureMS = 0
+            data.processMS = 0
+            data.presentMS = 0
+            data.gpuMS = 0
+        }
+    }
+    private func smooth(_ value: inout Double, with sample: Double, upperBound: Double) {
+        guard sample.isFinite, sample > 0, sample < upperBound else { return }
+        value = value == 0 ? sample : 0.85 * value + 0.15 * sample
+    }
+    func output(width: Int, height: Int) {
+        guard width > 0, height > 0 else { return }
+        lock.withLock {
+            data.outputWidth = width
+            data.outputHeight = height
+        }
+    }
+    func setPresentedObserver(_ observer: ((Double) -> Void)?) {
+        lock.withLock { presentedObserver = observer }
     }
     func gpu(_ ms: Double) {
         guard ms > 0 && ms.isFinite else { return }
@@ -69,52 +108,126 @@ final class Metrics {
 }
 
 final class VideoFlow {
-    typealias Factory = (Int, Int) throws -> Interpolation
+    typealias Factory = (Int, Int, Bool) throws -> Interpolation
     let frames = PreviewQueue<VideoFrame>(capacity: 4)
     let metrics = Metrics()
     private let wakeLock = NSLock()
-    private var wake: (() -> Void)?
-    func onFramesReady(_ callback: (() -> Void)?) {
+    private var wake: ((Int) -> Void)?
+    func onFramesReady(_ callback: ((Int) -> Void)?) {
         wakeLock.withLock { wake = callback }
     }
+    private func signalWake(_ count: Int) {
+        let callback = wakeLock.withLock { wake }
+        callback?(count)
+    }
     private let factory: Factory
-    private let worker = DispatchQueue(label: "veyra.video.interpolation", qos: .userInteractive)
+    private let worker = DispatchQueue(label: "p5cast.video.interpolation", qos: .userInteractive)
+    private let extrapQueue = DispatchQueue(label: "p5cast.video.extrapolation", qos: .userInteractive)
+    private let extrapTimerQueue = DispatchQueue(label: "p5cast.video.extrap.timer", qos: .userInteractive)
     private let slots = DispatchSemaphore(value: 3)
     private var cadence = Cadence()
     private var phaseProbe: CapturePhaseProbe?
     private var phaseUnavailable = false
     private var previous: VideoFrame?
     private var processor: Interpolation?
+    private var extrapolator: Extrapolator?
     private var failed = false
     private var previousOptions: FlowOptions?
     private var activeEpoch: UInt64 = 0
+    private let resetLock = NSLock()
+    private var softResetEpoch: UInt64 = 0
+    private let extrapLock = NSLock()
+    private var extrapFailed = false
+    private var extrapSeq: UInt64 = 0
+    private var pendingExtrap: (frame: VideoFrame, epoch: UInt64, seq: UInt64)?
+    private var releaseWhenReady: (epoch: UInt64, seq: UInt64)?
+    private var extrapTimer: DispatchSourceTimer?
 
-    init(factory: @escaping Factory = { try Interpolation(width: $0, height: $1) }) {
+    init(factory: @escaping Factory = { try Interpolation(width: $0, height: $1, fastLive: $2) }) {
         self.factory = factory
     }
     func reset() {
         frames.reset()
+        cancelPendingExtrapolation()
         worker.async { [weak self] in self?.clearHistory() }
     }
     // Drop the transition backlog. Do not interpolate across the gap, but keep
     // the initialized processor for the unchanged capture format.
     func resumeLivePresentation() {
-        let epoch = frames.reset()
+        let epoch = resetLock.withLock {
+            let next = frames.reset()
+            softResetEpoch = next
+            return next
+        }
+        cancelPendingExtrapolation()
         worker.async { [weak self] in
-            guard let self, self.frames.generation == epoch else { return }
-            self.previous = nil
-            self.cadence = Cadence()
-            self.phaseProbe = nil
+            guard let self, self.frames.generation == epoch, self.activeEpoch != epoch else { return }
+            self.softClearHistory()
             self.activeEpoch = epoch
         }
     }
-    private func clearHistory() {
+    private func cancelPendingExtrapolation() {
+        extrapLock.withLock {
+            extrapSeq &+= 1
+            pendingExtrap = nil
+            releaseWhenReady = nil
+            extrapTimer?.cancel()
+            extrapTimer = nil
+        }
+    }
+    private func releasePendingExtrapolation(epoch: UInt64, expectedSeq: UInt64? = nil) {
+        var readyFrame: VideoFrame?
+        extrapLock.withLock {
+            guard frames.generation == epoch else { return }
+            if let expectedSeq, extrapSeq != expectedSeq { return }
+            extrapTimer?.cancel()
+            extrapTimer = nil
+            if let pending = pendingExtrap, pending.epoch == epoch,
+               expectedSeq == nil || pending.seq == expectedSeq {
+                pendingExtrap = nil
+                releaseWhenReady = nil
+                readyFrame = pending.frame
+            } else if extrapSeq > 0 {
+                releaseWhenReady = (epoch, extrapSeq)
+            }
+        }
+        if let readyFrame, frames.push(readyFrame, generation: epoch) {
+            metrics.generated()
+            signalWake(1)
+        }
+    }
+    private func scheduleExtrapolationFallback(epoch: UInt64, seq: UInt64, delaySeconds: Double) {
+        let clamped = max(0.004, min(0.040, delaySeconds))
+        let timer = DispatchSource.makeTimerSource(queue: extrapTimerQueue)
+        timer.schedule(deadline: .now() + clamped, leeway: .microseconds(250))
+        timer.setEventHandler { [weak self] in
+            self?.releasePendingExtrapolation(epoch: epoch, expectedSeq: seq)
+        }
+        extrapLock.withLock {
+            extrapTimer?.cancel()
+            if frames.generation == epoch && extrapSeq == seq {
+                extrapTimer = timer
+                timer.resume()
+            } else {
+                timer.cancel()
+            }
+        }
+    }
+    private func softClearHistory() {
         previous = nil
         cadence = Cadence()
-        phaseProbe = nil
+        phaseProbe?.reset()
+        cancelPendingExtrapolation()
+        extrapQueue.async { [weak self] in self?.extrapolator?.reset() }
+    }
+    private func clearHistory() {
+        softClearHistory()
         previousOptions = nil
         processor = nil
         failed = false
+        extrapLock.withLock { extrapFailed = false }
+        extrapQueue.async { [weak self] in self?.extrapolator = nil }
+        metrics.resetLatency()
         metrics.warn("")
     }
     func submit(_ frame: VideoFrame, options: FlowOptions) {
@@ -128,12 +241,17 @@ final class VideoFlow {
             autoreleasepool {
                 if activeEpoch != epoch || previousOptions != options ||
                     (previous.map { $0.width != frame.width || $0.height != frame.height } ?? false) {
-                    clearHistory()
+                    let soft = activeEpoch != epoch &&
+                        resetLock.withLock({ softResetEpoch == epoch }) &&
+                        previousOptions == options &&
+                        (previous.map { $0.width == frame.width && $0.height == frame.height } ?? true)
+                    if soft { softClearHistory() } else { clearHistory() }
                     activeEpoch = epoch
                     previousOptions = options
                 }
                 let began = CACurrentMediaTime()
-                let half = options.half && options.interpolate && !failed
+                let useExtrapolate = options.extrapolate && options.interpolate && !extrapLock.withLock({ extrapFailed })
+                let half = options.half && options.interpolate && (!failed || useExtrapolate)
                 let due = cadence.accept(frame.time.seconds, fps: options.fps, halfRate: half)
                 var advance = false
                 if half && frame.liveCapture && !phaseUnavailable {
@@ -150,11 +268,90 @@ final class VideoFlow {
                         advance = cadence.accept(frame.time.seconds, fps: options.fps, halfRate: true)
                     }
                 }
-                guard due || advance else { return }
+                if !(due || advance) {
+                    // In 60 Hz capture extrapolation mode, the intermediate transport
+                    // slot acts as an exact 60 Hz clock tick to release F+0.5!
+                    if useExtrapolate {
+                        releasePendingExtrapolation(epoch: epoch)
+                    }
+                    return
+                }
+                if useExtrapolate {
+                    cancelPendingExtrapolation()
+                    let prev = previous
+                    previous = frame
+                    var original = frame
+                    original.trace?.began = began
+                    original.trace?.ready = CACurrentMediaTime()
+                    if frames.push(original, generation: epoch) {
+                        signalWake(1)
+                    }
+                    if !advance, let a = prev,
+                       Cadence.canInterpolate(a.time.seconds, frame.time.seconds, fps: options.rate) {
+                        let seq = extrapLock.withLock { () -> UInt64 in
+                            extrapSeq &+= 1
+                            return extrapSeq
+                        }
+                        let delay = half ? (1.12 / options.fps) : (0.5 / options.rate)
+                        scheduleExtrapolationFallback(epoch: epoch, seq: seq, delaySeconds: delay)
+                        let runExtrapolation: () -> Void = { [weak self] in
+                            guard let self else { return }
+                            guard self.frames.generation == epoch,
+                                  self.extrapLock.withLock({ self.extrapSeq == seq }) else { return }
+                            autoreleasepool {
+                                let exBegan = CACurrentMediaTime()
+                                do {
+                                    if self.extrapolator == nil ||
+                                        self.extrapolator?.width != frame.width ||
+                                        self.extrapolator?.height != frame.height {
+                                        self.extrapolator = try Extrapolator(width: frame.width, height: frame.height)
+                                    }
+                                    guard let engine = self.extrapolator else { return }
+                                    var ext = try engine.extrapolate(a, frame)
+                                    let exReady = CACurrentMediaTime()
+                                    if let before = a.trace, let after = frame.trace {
+                                        ext.trace = after.extrapolated(after: before)
+                                        ext.trace?.began = exBegan
+                                        ext.trace?.ready = exReady
+                                    }
+                                    var shouldEmitNow = false
+                                    self.extrapLock.withLock {
+                                        guard self.frames.generation == epoch && self.extrapSeq == seq else { return }
+                                        if self.releaseWhenReady?.epoch == epoch && self.releaseWhenReady?.seq == seq {
+                                            self.releaseWhenReady = nil
+                                            shouldEmitNow = true
+                                        } else {
+                                            self.pendingExtrap = (ext, epoch, seq)
+                                        }
+                                    }
+                                    if shouldEmitNow, self.frames.push(ext, generation: epoch) {
+                                        self.metrics.generated()
+                                        self.signalWake(1)
+                                    }
+                                } catch {
+                                    self.extrapLock.withLock { self.extrapFailed = true }
+                                    self.extrapolator = nil
+                                    self.metrics.warn("外推不可用，已回退到原帧 · " + error.localizedDescription)
+                                }
+                            }
+                        }
+                        // Defer live extrapolation by 2 ms so the original frame's 0.2 ms GPU render
+                        // completes completely uncontested before the 4.5 ms optical flow pass runs.
+                        if frame.liveCapture {
+                            extrapQueue.asyncAfter(deadline: .now() + 0.002, execute: runExtrapolation)
+                        } else {
+                            extrapQueue.async(execute: runExtrapolation)
+                        }
+                    }
+                    return
+                }
+                var pushedMid = false
                 if options.interpolate, !advance, !failed, let a = previous,
                    Cadence.canInterpolate(a.time.seconds, frame.time.seconds, fps: options.rate) {
                     do {
-                        if processor == nil { processor = try factory(frame.width, frame.height) }
+                        if processor == nil {
+                            processor = try factory(frame.width, frame.height, frame.liveCapture && options.fastLive)
+                        }
                         if let processor {
                             var mid = try processor.midpoint(a, frame)
                             if let before = a.trace, let after = frame.trace {
@@ -162,7 +359,10 @@ final class VideoFlow {
                                 mid.trace?.began = began
                                 mid.trace?.ready = CACurrentMediaTime()
                             }
-                            if frames.push(mid, generation: epoch) { metrics.generated() }
+                            if frames.push(mid, generation: epoch) {
+                                metrics.generated()
+                                pushedMid = true
+                            }
                         }
                     } catch {
                         failed = true
@@ -175,12 +375,18 @@ final class VideoFlow {
                 original.trace?.began = began
                 original.trace?.ready = CACurrentMediaTime()
                 if frames.push(original, generation: epoch) {
-                    let signal = wakeLock.withLock { wake }
-                    signal?()
+                    signalWake(pushedMid ? 2 : 1)
                 }
             }
         }
     }
     // Only the offline checks wait for the worker. UI and capture callbacks never do.
-    func drain() { worker.sync {} }
+    func drain() {
+        worker.sync {}
+        extrapQueue.sync {}
+    }
+    func flushPendingExtrapolation() {
+        drain()
+        releasePendingExtrapolation(epoch: frames.generation)
+    }
 }

@@ -6,17 +6,125 @@ constexpr sampler linearClamp(coord::normalized, address::clamp_to_edge, filter:
 inline float luma(float3 c) { return dot(c, float3(.299, .587, .114)); }
 inline float3 at(texture2d<float> tex, float2 uv) { return tex.sample(linearClamp, uv).rgb; }
 
+// 5-tap Catmull-Rom luma upsampling keeps moving regions crisp on synthesized midpoints.
+inline float sampleCatmullRom5(texture2d<float> tex, float2 st) {
+    float2 texSize = float2(tex.get_width(), tex.get_height());
+    float2 invSize = 1.f / texSize;
+    float2 samplePos = st * texSize;
+    float2 tc1 = floor(samplePos - 0.5f) + 0.5f;
+    float2 f = samplePos - tc1;
+    float2 f2 = f * f;
+    float2 f3 = f2 * f;
+
+    float2 w0 = f2 - 0.5f * (f3 + f);
+    float2 w1 = 1.5f * f3 - 2.5f * f2 + 1.f;
+    float2 w3 = 0.5f * (f3 - f2);
+    float2 w2 = 1.f - w0 - w1 - w3;
+
+    float2 w12 = w1 + w2;
+    float2 tc0 = (tc1 - 1.f) * invSize;
+    float2 tc3 = (tc1 + 2.f) * invSize;
+    float2 tc12 = (tc1 + w2 / w12) * invSize;
+
+    float result =
+        tex.sample(linearClamp, float2(tc12.x, tc0.y)).r * (w12.x * w0.y) +
+        tex.sample(linearClamp, float2(tc0.x, tc12.y)).r * (w0.x * w12.y) +
+        tex.sample(linearClamp, float2(tc12.x, tc12.y)).r * (w12.x * w12.y) +
+        tex.sample(linearClamp, float2(tc3.x, tc12.y)).r * (w3.x * w12.y) +
+        tex.sample(linearClamp, float2(tc12.x, tc3.y)).r * (w12.x * w3.y);
+    float norm = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+    return clamp(result / norm, 0.f, 1.f);
+}
+
+inline float4 lumaCross(texture2d<float> tex, float2 center, float2 step) {
+    return float4(tex.sample(linearClamp, center - float2(step.x, 0)).r,
+                  tex.sample(linearClamp, center + float2(step.x, 0)).r,
+                  tex.sample(linearClamp, center - float2(0, step.y)).r,
+                  tex.sample(linearClamp, center + float2(0, step.y)).r);
+}
+
 kernel void nv12(texture2d<float> y [[texture(0)]],
                  texture2d<float> uv [[texture(1)]],
-                 texture2d<float, access::write> raw [[texture(2)]],
+                 texture2d<float> before [[texture(2)]],
+                 texture2d<float> after [[texture(3)]],
+                 texture2d<float, access::write> raw [[texture(4)]],
                  constant float4 &p [[buffer(0)]], uint2 xy [[thread_position_in_grid]]) {
     if (xy.x >= raw.get_width() || xy.y >= raw.get_height()) return;
     float2 st = (float2(xy) + .5f) / float2(raw.get_width(), raw.get_height());
-    // Read originals exactly. Upsample the smaller generated plane in this pass.
+    // Read originals exactly. Upsample the smaller generated plane with 5-tap Catmull-Rom.
     float code = y.get_width() == raw.get_width() && y.get_height() == raw.get_height()
-                  ? y.read(xy).r : y.sample(linearClamp, st).r;
+                  ? y.read(xy).r : sampleCatmullRom5(y, st);
+    if (before.get_width() == 2 * y.get_width() && before.get_height() == 2 * y.get_height() &&
+        before.get_width() == raw.get_width() && before.get_height() == raw.get_height()) {
+        // Only restore luma when both endpoints and the synthesized midpoint
+        // agree. An object crossing a static background must still be visible.
+        uint2 halfPixel = xy / 2;
+        float2 center = (float2(halfPixel) + .5f) / float2(y.get_width(), y.get_height());
+        float a = before.read(xy).r, b = after.read(xy).r;
+        float lowA = before.sample(linearClamp, center).r;
+        float lowB = after.sample(linearClamp, center).r;
+        float spread = max(abs(a - b), abs(lowA - lowB));
+        float stationary = 1.f - smoothstep(1.f/255.f, 5.f/255.f, spread);
+        float inferred = y.read(halfPixel).r;
+        float reference = 0.5f * (lowA + lowB);
+        float agreement = abs(inferred - reference);
+        float matched = 1.f - smoothstep(4.f/255.f, 14.f/255.f, agreement);
+        // The 720p model can soften a stationary HUD edge even when the two
+        // original frames agree exactly. Check the surrounding pixels before
+        // using full-resolution detail across that edge.
+        if (stationary > 0.f && matched < 1.f) {
+            float2 step = 1.f / float2(y.get_width(), y.get_height());
+            float4 prev = lumaCross(before, center, step);
+            float4 next = lumaCross(after, center, step);
+            float4 delta = abs(prev - next);
+            float change = max(max(delta.x, delta.y), max(delta.z, delta.w));
+            float4 neighbors = 0.5f * (prev + next);
+            float lo = min(reference, min(min(neighbors.x, neighbors.y), min(neighbors.z, neighbors.w)));
+            float hi = max(reference, max(max(neighbors.x, neighbors.y), max(neighbors.z, neighbors.w)));
+            float still = 1.f - smoothstep(1.f / 255.f, 5.f / 255.f, change);
+            float outside = max(lo - inferred, inferred - hi);
+            float inside = 1.f - smoothstep(3.f / 255.f, 12.f / 255.f, outside);
+            float edge = smoothstep(10.f / 255.f, 28.f / 255.f, hi - lo);
+            // A new foreground object may pass over the same background in
+            // both endpoints. Keep the VT midpoint when the local mean moves.
+            float4 mid = lumaCross(y, center, step);
+            float meanError = abs((inferred - reference) + dot(mid - neighbors, float4(1.f))) * 0.2f;
+            float meanMatch = 1.f - smoothstep(14.f / 255.f, 36.f / 255.f, meanError);
+            matched = max(matched, still * inside * edge * meanMatch);
+        }
+        code = mix(code, 0.5f * (a + b), stationary * matched);
+    }
     float lum = (code * 255.f - p.x) / p.y;
-    float2 c = (uv.sample(linearClamp, st).rg * 255.f - 128.f) / p.z;
+    // Joint luma-guided 2x2 chroma reconstruction eliminates 4:2:0 color bleeding
+    // across high-contrast text, HUD icons, and bright-to-dark object edges.
+    float2 uvTexSize = float2(uv.get_width(), uv.get_height());
+    float2 uvPos = st * uvTexSize - 0.5f;
+    float2 uvBase = floor(uvPos);
+    float2 uvFrac = uvPos - uvBase;
+    float2 uvBaseCenter = (uvBase + 0.5f) / uvTexSize;
+    float2 uvStep = 1.f / uvTexSize;
+    float wx0 = 1.f - uvFrac.x, wx1 = uvFrac.x;
+    float wy0 = 1.f - uvFrac.y, wy1 = uvFrac.y;
+
+    float2 c00 = uv.sample(linearClamp, uvBaseCenter).rg;
+    float2 c10 = uv.sample(linearClamp, uvBaseCenter + float2(uvStep.x, 0.f)).rg;
+    float2 c01 = uv.sample(linearClamp, uvBaseCenter + float2(0.f, uvStep.y)).rg;
+    float2 c11 = uv.sample(linearClamp, uvBaseCenter + uvStep).rg;
+
+    float y00 = y.sample(linearClamp, uvBaseCenter).r;
+    float y10 = y.sample(linearClamp, uvBaseCenter + float2(uvStep.x, 0.f)).r;
+    float y01 = y.sample(linearClamp, uvBaseCenter + float2(0.f, uvStep.y)).r;
+    float y11 = y.sample(linearClamp, uvBaseCenter + uvStep).r;
+
+    float g00 = wx0 * wy0 * exp2(-abs(y00 - code) * 28.f);
+    float g10 = wx1 * wy0 * exp2(-abs(y10 - code) * 28.f);
+    float g01 = wx0 * wy1 * exp2(-abs(y01 - code) * 28.f);
+    float g11 = wx1 * wy1 * exp2(-abs(y11 - code) * 28.f);
+    float gSum = g00 + g10 + g01 + g11;
+    float2 uvVal = gSum > 1e-4f
+        ? (c00 * g00 + c10 * g10 + c01 * g01 + c11 * g11) / gSum
+        : uv.sample(linearClamp, st).rg;
+    float2 c = (uvVal * 255.f - 128.f) / p.z;
     float3 rgb;
     if (p.w == 601.f) rgb = lum + float3(1.402*c.y, -.344136*c.x-.714136*c.y, 1.772*c.x);
     else if (p.w == 2020.f) rgb = lum + float3(1.4746*c.y, -.164553*c.x-.571353*c.y, 1.8814*c.x);
@@ -68,7 +176,15 @@ kernel void detail(texture2d<float> src [[texture(0)]], texture2d<float, access:
         float v = luma(second);
         c = v < lo || v > hi ? first : second;
     }
-    c += (4*c - n - s - w - e) * (.25 * p.y);
+    if (p.y > 0) {
+        // Contrast-Adaptive Sharpening (CAS): boosts soft mid-contrast detail
+        // while attenuating automatically at high-contrast HUD/text edges to avoid halos.
+        float3 minRGB = min(c, min(min(n, s), min(w, e)));
+        float3 maxRGB = max(c, max(max(n, s), max(w, e)));
+        float3 amp = sqrt(saturate(min(minRGB, 1.f - maxRGB) / max(maxRGB, float3(1e-4f))));
+        float3 wCas = amp * (-0.20f * saturate(p.y));
+        c = (c + (n + s + w + e) * wCas) / (1.f + 4.f * wCas);
+    }
     dst.write(float4(saturate(c),1),xy);
 }
 

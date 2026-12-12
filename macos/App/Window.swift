@@ -5,6 +5,7 @@ private struct ToolbarButton: View {
     let title: String, symbol: String
     var selected = false
     var iconOnly = false
+    var helpText: String?
     let action: () -> Void
     @State private var hovered = false
     var body: some View {
@@ -17,19 +18,21 @@ private struct ToolbarButton: View {
                 .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(hovered ? 0.14 : (selected ? 0.085 : 0))))
                 .foregroundStyle(selected ? Color.ember : Color(white: 0.91))
         }
-        .buttonStyle(.plain).onHover { hovered = $0 }.help(title).accessibilityLabel(title)
+        .buttonStyle(.plain).onHover { hovered = $0 }.help(helpText ?? title).accessibilityLabel(title)
     }
 }
 
 private struct Header: View {
     @ObservedObject var session: Session
-    private static let logo = Bundle.main.url(forResource: "VeyraMark", withExtension: "png").flatMap { NSImage(contentsOf: $0) }
+    private static let logo = Bundle.main.url(forResource: "P5CastMark", withExtension: "png").flatMap { NSImage(contentsOf: $0) }
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 8) {
             if let logo = Self.logo {
-                Image(nsImage: logo).resizable().scaledToFit().frame(width: 30).accessibilityHidden(true)
+                Image(nsImage: logo).resizable().scaledToFit().frame(width: 26, height: 26)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .accessibilityHidden(true)
             }
-            Text("Veyra").font(.system(size: 20, weight: .bold, design: .rounded)).tracking(-0.35)
+            Text("P5 Cast").font(.system(size: 19, weight: .bold, design: .rounded)).tracking(-0.35)
             Divider().frame(height: 19).padding(.horizontal,10)
             ToolbarButton(title: "打开视频", symbol: "folder", selected: session.kind == .file) { session.chooseFile() }
             ToolbarButton(title: "采集卡", symbol: "cable.connector", selected: session.kind == .card) { session.showDevices = true }
@@ -43,6 +46,8 @@ private struct Header: View {
                 session.effects.bypass = false
                 session.effects.compare.toggle()
             }
+            ToolbarButton(title: "统计", symbol: "gauge.with.dots.needle.67percent", selected: session.showStats,
+                          helpText: "显示或隐藏详细统计 (⌥⌘S)") { session.showStats.toggle() }
             Divider().frame(height: 19).padding(.horizontal,8)
             ToolbarButton(title: session.inspector ? "收起画面调整" : "显示画面调整", symbol: "sidebar.right",
                           selected: session.inspector, iconOnly: true) { session.inspector.toggle() }
@@ -76,6 +81,11 @@ private struct Footer: View {
             } else {
                 if session.kind == .card {
                     ToolbarButton(title: "停止采集", symbol: "stop.fill", iconOnly: true) { session.stop() }
+                    if session.cardHasAudio {
+                        ToolbarButton(title: session.muted ? "打开声音" : "静音",
+                                      symbol: session.muted ? "speaker.slash" : "speaker.wave.2",
+                                      iconOnly: true) { session.toggleMute() }
+                    }
                 }
                 Text(session.title).lineLimit(1).fontWeight(.medium)
                 if session.kind == .demo { Text("插帧演示").foregroundStyle(Color.ink).font(.callout) }
@@ -93,25 +103,89 @@ private struct Footer: View {
 }
 
 private struct Statistics: View {
+    @ObservedObject var session: Session
     let report: Report
     let compact: Bool
-    func metric(_ title: String, _ value: Double, unit: String = "") -> some View {
+    let hide: () -> Void
+    private func number(_ value: Double, digits: Int = 1, unit: String = "") -> String {
+        guard value.isFinite, value > 0 else { return "—" }
+        return String(format: "%.*f%@", digits, value, unit)
+    }
+    private func metric(_ title: String, _ value: Double, digits: Int = 1, unit: String = "") -> some View {
         HStack(spacing: 5) {
             Text(title).foregroundStyle(Color.ink)
-            Text(value > 0 ? String(format: "%.1f", value) + unit : "—").monospacedDigit().fontWeight(.medium)
+            Text(number(value, digits: digits, unit: unit)).monospacedDigit().fontWeight(.medium)
         }.fixedSize()
     }
+    private var inputResolution: String {
+        report.width > 0 && report.height > 0 ? "\(report.width)×\(report.height)" : "—"
+    }
+    private var outputResolution: String {
+        report.outputWidth > 0 && report.outputHeight > 0 ? "\(report.outputWidth)×\(report.outputHeight)" : "—"
+    }
+    private var engine: String {
+        guard !session.spatialNote.isEmpty else { return "—" }
+        return session.spatialNote.split(separator: " ·", maxSplits: 1).first.map(String.init) ?? session.spatialNote
+    }
+    private var modeText: String {
+        switch session.options.mode {
+        case .original: return "原帧"
+        case .double:
+            if session.options.extrapolate && session.options.interpolate {
+                return "外推 2× · 原生"
+            }
+            return "自动 2×"
+        case .game:
+            let target = session.options.interpolate
+                ? (session.options.extrapolate ? "原生2K" : (session.options.fastLive ? "720p" : "1080p"))
+                : "原帧"
+            return session.options.interpolate ? "游戏 \(Int(session.options.rate.rounded()))→\(Int((session.options.rate * 2).rounded())) · \(target)" : "游戏 · \(target)"
+        }
+    }
+    private var summary: some View {
+        HStack(spacing: compact ? 10 : 12) {
+            metric("呈现", report.presented, digits: 1, unit: " FPS").fontWeight(.bold).foregroundStyle(Color.ember)
+            metric("总延迟", report.totalMS, unit: " ms")
+            Text("\(inputResolution) → \(outputResolution)").fixedSize()
+            Text(engine).fixedSize()
+            Text(String(format: "%.0f Hz", session.displayHz)).monospacedDigit().fixedSize()
+            Text(modeText).fixedSize()
+            if compact {
+                Button(action: hide) {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 20, height: 20)
+                }.buttonStyle(.plain).foregroundStyle(Color.ink).help("隐藏统计 (⌥⌘S)").accessibilityLabel("隐藏统计")
+            }
+        }
+    }
+    private var details: some View {
+        HStack(spacing: compact ? 10 : 9) {
+            metric("输入", report.input)
+            metric("生成", report.generated)
+            metric("提交", report.submitted)
+            metric("采集", report.captureMS, unit: " ms")
+            metric("推理", report.processMS, unit: " ms")
+            metric("GPU", report.gpuMS, digits: 2, unit: " ms")
+            metric("上屏", report.presentMS, unit: " ms")
+            HStack(spacing: 4) {
+                Text("丢帧").foregroundStyle(Color.ink)
+                Text("\(report.drops)").monospacedDigit().fontWeight(.medium)
+            }.foregroundStyle(report.drops > 0 ? Color.ember : Color.ink).fixedSize()
+        }
+    }
     var body: some View {
-        HStack(spacing: compact ? 14 : 20) {
-            metric("输入",report.input)
-            metric("生成",report.generated)
-            metric("提交",report.submitted)
-            metric("呈现",report.presented,unit: " FPS")
-            if !compact { Spacer(minLength: 0) }
-            metric("GPU",report.gpuMS,unit: " ms")
-        }.font(.system(size: 12))
-        .padding(.horizontal,compact ? 13 : 20).frame(height: compact ? 32 : 42)
-        .background(compact ? Color.black.opacity(0.76) : Color.chrome)
+        VStack(alignment: .leading, spacing: 5) {
+            summary
+            details
+        }
+        .font(.system(size: compact ? 11 : 11.5))
+        .padding(.horizontal, compact ? 13 : 16).padding(.vertical, compact ? 9 : 6)
+        .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? 58 : 56, alignment: .leading)
+        .fixedSize(horizontal: compact, vertical: true)
+        .background(compact ? Color.black.opacity(0.78) : Color.chrome)
+        .overlay {
+            if compact { RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.12), lineWidth: 1) }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: compact ? 10 : 0))
     }
 }
 
@@ -134,6 +208,10 @@ struct PlayerWindow: View {
                                 Text(session.error ?? "打开视频或连接采集卡")
                                     .multilineTextAlignment(.center).font(.title3).frame(maxWidth: 420)
                                 HStack(spacing: 12) {
+                                    if session.error != nil && session.canReconnectCard {
+                                        Button("重新连接采集卡") { session.reconnectCard() }
+                                            .buttonStyle(.borderedProminent)
+                                    }
                                     Button("打开视频") { session.chooseFile() }
                                     Button("选择采集卡") { session.showDevices = true }
                                     Button("播放演示") { session.startDemo(play: true) }
@@ -151,10 +229,14 @@ struct PlayerWindow: View {
                     }
                     .frame(maxWidth:.infinity,maxHeight:.infinity).clipped()
                     .contentShape(Rectangle())
-                    .onTapGesture(count: 2) { session.window?.toggleFullScreen(nil) }
+                    .onTapGesture(count: 2) {
+                        guard session.kind != .idle else { return }
+                        session.window?.toggleFullScreen(nil)
+                    }
                     .overlay(alignment: .topLeading) {
                         if session.fullscreen && session.showStats {
-                            Statistics(report: session.report, compact: true).clipShape(RoundedRectangle(cornerRadius: 8)).padding(15)
+                            Statistics(session: session, report: session.report, compact: true) { session.showStats = false }
+                                .padding(14)
                         }
                     }
                     .overlay(alignment: .bottom) {
@@ -165,8 +247,10 @@ struct PlayerWindow: View {
                     }
                     if !session.fullscreen {
                         Footer(session: session)
-                        Divider()
-                        Statistics(report: session.report, compact: false)
+                        if session.showStats {
+                            Divider()
+                            Statistics(session: session, report: session.report, compact: false) { session.showStats = false }
+                        }
                     }
                 }
                 if session.inspector && !session.fullscreen {

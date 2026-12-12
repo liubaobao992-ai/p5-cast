@@ -45,7 +45,7 @@ private func createMovie(_ url: URL) throws {
 }
 
 func checkMedia() throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Veyra-" + UUID().uuidString)
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("P5Cast-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
     let url = dir.appendingPathComponent("静音运动图.mov")

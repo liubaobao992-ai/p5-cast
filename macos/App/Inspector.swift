@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import VeyraCore
 
 extension Color {
     static let ember = Color(red: 1, green: 0.54, blue: 0.24)
@@ -17,18 +18,38 @@ struct CaptureSheet: View {
     @State private var audioID = ""
     @State private var formatID = ""
     @State private var game = false
+    @State private var presetDevice = ""
     private var device: AVCaptureDevice? { devices.first { $0.uniqueID == deviceID } }
     private var mode: CaptureMode? { formats.first { $0.id == formatID } }
     private func reload() {
-        devices = CaptureSource.devices
-        sounds = CaptureSource.audioDevices
-        if device == nil { deviceID = devices.first?.uniqueID ?? "" }
-        if !sounds.contains(where: { $0.uniqueID == audioID }) { audioID = "" }
+        let availableDevices = CaptureSource.devices
+        let availableSounds = CaptureSource.audioDevices
+        devices = availableDevices
+        sounds = availableSounds
+        if !availableDevices.contains(where: { $0.uniqueID == deviceID }) {
+            deviceID = availableDevices.first(where: { $0.uniqueID == session.lastCaptureDeviceID })?.uniqueID
+                ?? availableDevices.first?.uniqueID ?? ""
+        }
+        if !availableSounds.contains(where: { $0.uniqueID == audioID }) {
+            audioID = session.lastCaptureAudioID.flatMap { id in
+                availableSounds.first(where: { $0.uniqueID == id })?.uniqueID
+            } ?? ""
+        }
         loadFormats()
     }
     private func loadFormats() {
         formats = device.map(CaptureSource.modes) ?? []
-        formatID = formats.first?.id ?? ""
+        if !formats.contains(where: { $0.id == formatID }) {
+            let restoreLast = device?.uniqueID == session.lastCaptureDeviceID
+            formatID = restoreLast
+                ? formats.first(where: { $0.id == session.lastCaptureFormatID })?.id ?? formats.first?.id ?? ""
+                : formats.first?.id ?? ""
+        }
+        if let device, presetDevice != device.uniqueID {
+            presetDevice = device.uniqueID
+            game = session.gameChoices[device.uniqueID] ??
+                session.prefersGame30(for: device.localizedName, fps: mode?.fps ?? 0)
+        }
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 21) {
@@ -37,6 +58,13 @@ struct CaptureSheet: View {
                 Spacer()
                 Button("刷新设备", systemImage: "arrow.clockwise", action: reload)
             }
+            Picker("全屏输出", selection: $session.fullscreenMode) {
+                Text("2K · 2560 × 1440").tag(CaptureFullscreenMode.qhd)
+                Text("4K · 3840 × 2160").tag(CaptureFullscreenMode.uhd)
+                Text("按显示器 · 优先插帧画质").tag(CaptureFullscreenMode.native)
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("capture-fullscreen-resolution")
             if devices.isEmpty {
                 Text("未发现外接视频设备。请连接采集卡的 USB 线，再刷新设备。")
                     .foregroundStyle(Color.ink).fixedSize(horizontal: false, vertical: true)
@@ -77,6 +105,7 @@ struct CaptureSheet: View {
                 Button("开始采集") {
                     guard let device, let mode else { return }
                     session.showDevices = false
+                    if (59...61).contains(mode.fps) { session.setGameChoice(game, for: device.uniqueID) }
                     session.mode = game && (59...61).contains(mode.fps) ? .game : .double
                     session.effects.bypass = false
                     session.effects.compare = false
@@ -84,7 +113,7 @@ struct CaptureSheet: View {
                 }.keyboardShortcut(.defaultAction).disabled(mode == nil || device == nil)
             }
         }
-        .padding(26).frame(width: 470).onAppear { game = session.mode == .game; reload() }
+        .padding(26).frame(width: 470).onAppear { reload() }
         .preferredColorScheme(.dark)
     }
 }
@@ -135,8 +164,18 @@ struct Inspector: View {
                         Text(session.stageText).font(.callout).monospacedDigit()
                             .foregroundStyle(session.report.warning.isEmpty ? Color.ink : Color.ember)
                             .fixedSize(horizontal: false, vertical: true)
+                        if session.kind == .card && session.mode != .original {
+                            Toggle("极速外推 · 原生 2K", isOn: $session.lowLatencyExtrapolation)
+                                .toggleStyle(.switch).controlSize(.small)
+                                .help("开启后原帧零等待直出、以原生分辨率前向运动外推补至 60 FPS，大幅降低延迟")
+                        }
                         if session.options.interpolate && (session.report.width > 1920 || session.report.height > 1080) {
-                            Text("原帧保留采集分辨率，插帧推理最高 1080p。").font(.caption).foregroundStyle(Color.ink).fixedSize(horizontal: false, vertical: true)
+                            let hint = session.options.extrapolate
+                                ? "原帧与补帧均保持原生 \(session.report.width)×\(session.report.height)，原帧零等待直出。"
+                                : (session.options.fastLive && session.report.width == 2560 && session.report.height == 1440
+                                    ? "2K 原帧，720p 插帧推理，保留静态细节。"
+                                    : "原帧保留采集分辨率，插帧推理最高 1080p。")
+                            Text(hint).font(.caption).foregroundStyle(Color.ink).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     Divider()

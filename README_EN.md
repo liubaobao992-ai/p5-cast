@@ -1,3 +1,13 @@
+# P5 Cast
+
+Native Apple Silicon low-latency console capture & 2560×1440 motion extrapolation (`macOS 26+`), forked from [Likely7/Veyra-NRVideo](https://github.com/Likely7/Veyra-NRVideo) (`GPL-3.0`).
+
+- [English Homepage](README.md)
+- [简体中文说明](README_CN.md)
+- [macOS User Guide, Benchmarks & Build Instructions](docs/MACOS.md)
+
+---
+
 > [!WARNING]
 > **Veyra 防骗公告 / Download security alert**
 >

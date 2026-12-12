@@ -1,3 +1,35 @@
+<div align="center">
+
+<img src="macos/Assets/p5cast-app-icon.png" alt="P5 Cast 应用图标" width="128">
+
+# P5 Cast
+
+**Apple Silicon 原生低延迟 PS5 / 采集卡 2K 外推补帧与 Metal 画质增强工具（`macOS 26+`）**
+
+*基于开源项目 [Likely7/Veyra-NRVideo](https://github.com/Likely7/Veyra-NRVideo)（`GPL-3.0`）重构与更名换标，保留跨平台源码树与完整上游致谢*
+
+[📖 macOS 使用、实测与构建指南](docs/MACOS.md) · [🌐 English](README.md) · [⚖️ GPL-3.0 协议](LICENSE) · [📄 许可说明](NOTICE.md)
+
+</div>
+
+### P5 Cast (macOS v3) 核心特性
+- **原生 2560×1440 前向运动外推（`Extrapolator v3`）**：原帧零前瞻直出（60 Hz 戴尔屏下应用内延迟约 `22.7 ms`），后台独立 Metal 队列融合 `Y + Cb + Cr + 梯度 + Soft Census` 多特征金字塔、`L3/L2` 空间 PatchMatch 传播（稳定追踪细小高速物体）、三帧时间先验与急停阻尼、解耦置信度抗重影以及 16-tap Bicubic Catmull-Rom 变形，在 M3 Ultra 上仅约 `4.6 ms` GPU 耗时即可生成原生 `2560×1440` 补帧（替代旧版 720p 内插）。
+- **单帧 60 Hz 独立节拍**：原帧到达即单独送显，外推 `+0.5` 帧在交替 60 Hz 采集槽位准时释放，消除双帧连发排队，实测全屏 **`59.91 FPS` / 0 丢帧**。
+- **静态 HUD 双平面锁定 + 亮度引导色度 + CAS**：原生 2K 锁定静止 HUD 亮度与色度边缘（实测误差 0），对 4:2:0 NV12 启用亮度边缘引导色度重建消除彩边，配合对比度自适应锐化（CAS）与 MetalFX 空间放大（全屏可按 `⌥⌘2` / `⌥⌘4` 秒切 2K / 4K）。
+- **从源码构建**：
+  ```sh
+  cmake -S . -B ../build-mac -DCMAKE_BUILD_TYPE=Release
+  cmake --build ../build-mac -j 2
+  ctest --test-dir ../build-mac --output-on-failure
+  cmake --install ../build-mac --prefix "$PWD/.."
+  open "../P5 Cast.app"
+  ```
+
+---
+
+<details>
+<summary><strong>上游跨平台工程原文档（Windows / Linux — Likely7/Veyra-NRVideo）</strong></summary>
+
 > [!WARNING]
 > **Veyra 防骗公告 / Download security alert**
 >
@@ -209,3 +241,5 @@ Veyra 原有代码采用 [GPL-3.0](LICENSE) 并附 GPL-3.0 第 7 条 SDK 链接�
 </p>
 
 左侧为微信赞助，完全自愿，功能向所有用户开放。右侧为 Veyra DLSS5 2 群，QQ 群号 1135616840。
+
+</details>

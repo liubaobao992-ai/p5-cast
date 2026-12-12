@@ -74,15 +74,37 @@ extension TimingTests {
         for i in 0...3 { q.push(i, generation: id) }
         XCTAssertEqual(q.pop(), 0)
     }
+    func testLiveSingleDropsStaleFramesImmediately() {
+        let q = PreviewQueue<Int>(capacity: 4)
+        let id = q.generation
+        q.push(10, generation: id)
+        q.push(11, generation: id)
+        q.push(12, generation: id)
+        XCTAssertEqual(q.pop(liveSingle: true), 12)
+        XCTAssertEqual(q.dropped, 2)
+        XCTAssertNil(q.pop(liveSingle: true))
+    }
 }
 
 extension TimingTests {
-    func testLowLatencyPresentationIsLimitedToLiveSixtyHzPairs() {
+    func testLowLatencyPresentationSupportsSixtyAndOneTwentyHzPairs() {
         XCTAssertTrue(DisplayTiming.lowDelay(live: true, rate: 29.97, doubling: true, hz: 59.94))
         XCTAssertTrue(DisplayTiming.lowDelay(live: true, rate: 30, doubling: true, hz: 60))
+        XCTAssertTrue(DisplayTiming.lowDelay(live: true, rate: 30, doubling: true, hz: 119.88))
+        XCTAssertTrue(DisplayTiming.lowDelay(live: true, rate: 30, doubling: true, hz: 120))
+        XCTAssertFalse(DisplayTiming.lowDelay(live: true, rate: 30, doubling: true, hz: 100))
         XCTAssertFalse(DisplayTiming.lowDelay(live: false, rate: 30, doubling: true, hz: 60))
         XCTAssertFalse(DisplayTiming.lowDelay(live: true, rate: 60, doubling: false, hz: 60))
-        XCTAssertFalse(DisplayTiming.lowDelay(live: true, rate: 30, doubling: true, hz: 120))
+    }
+
+    func testMinimumPresentationDurationOnlyPacesOneTwentyHzLivePairs() throws {
+        XCTAssertNil(DisplayTiming.minimumPresentationDuration(live: true, rate: 30, doubling: true, hz: 60))
+        XCTAssertNil(DisplayTiming.minimumPresentationDuration(live: true, rate: 30, doubling: true, hz: 100))
+        let ntsc = try XCTUnwrap(DisplayTiming.minimumPresentationDuration(live: true, rate: 29.97, doubling: true, hz: 119.88))
+        let exact = try XCTUnwrap(DisplayTiming.minimumPresentationDuration(live: true, rate: 30, doubling: true, hz: 120))
+        XCTAssertEqual(ntsc, 1.0 / (29.97 * 2.0) - 0.002, accuracy: 0.0000001)
+        XCTAssertEqual(exact, 1.0 / 60.0 - 0.002, accuracy: 0.0000001)
+        XCTAssertTrue((0.014...0.015).contains(exact))
     }
 }
 

@@ -1,6 +1,7 @@
 import Foundation
 import Metal
 import MetalFX
+import MetalPerformanceShaders
 import CoreVideo
 import QuartzCore
 
@@ -28,11 +29,13 @@ final class Renderer {
     let screen: MTLRenderPipelineState
     private let cache: CVMetalTextureCache
     private let decode, grade, detail: MTLComputePipelineState
+    private let lanczos: MPSImageLanczosScale
     private var buffers: [String: MTLTexture] = [:]
     private var scaler: MTLFXSpatialScaler?
     private var scaleKey: [Int] = []
     private(set) var usingSpatial = false
     private(set) var spatialFailed = false
+    private(set) var usingDownscale = false
 
     init(device: MTLDevice) throws {
         self.device = device
@@ -42,6 +45,7 @@ final class Renderer {
         else { throw VideoError("无法建立 Metal 队列") }
         queue = q
         cache = cvCache
+        lanczos = MPSImageLanczosScale(device: device)
         guard let file = Bundle.main.url(forResource: "Enhance", withExtension: "metal")
                 ?? Bundle.module.url(forResource: "Enhance", withExtension: "metal")
         else { throw VideoError("应用缺少 Enhance.metal") }
@@ -61,7 +65,7 @@ final class Renderer {
     }
 
     private func texture(_ key: String, _ width: Int, _ height: Int, _ usage: MTLTextureUsage = []) throws -> MTLTexture {
-        let flags = usage.union([.shaderRead, .shaderWrite, .renderTarget])
+        let flags = usage.union([.shaderRead, .shaderWrite])
         if let t = buffers[key], t.width == width, t.height == height, t.usage.isSuperset(of: flags) { return t }
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
         d.storageMode = .private
@@ -115,6 +119,23 @@ final class Renderer {
         return scaler
     }
 
+    private func downscale(_ source: MTLTexture, to target: (Int, Int), key: String,
+                           command: MTLCommandBuffer) throws -> MTLTexture {
+        let destination = try texture(key, target.0, target.1)
+        lanczos.encode(commandBuffer: command, sourceTexture: source, destinationTexture: destination)
+        return destination
+    }
+
+    /// MetalFX already rendered every output pixel. A matching drawable needs only a copy.
+    func copyFullscreen(_ image: MTLTexture, to destination: MTLTexture, command: MTLCommandBuffer) -> Bool {
+        guard !destination.isFramebufferOnly, image.pixelFormat == destination.pixelFormat,
+              image.width == destination.width, image.height == destination.height,
+              let blit = command.makeBlitCommandEncoder() else { return false }
+        blit.copy(from: image, to: destination)
+        blit.endEncoding()
+        return true
+    }
+
     func encode(_ frame: VideoFrame, effects fx: Effects, target: (Int,Int),
                 command: MTLCommandBuffer) throws -> RenderResult {
         let p = frame.buffer, w = frame.displayWidth, h = frame.displayHeight
@@ -132,12 +153,24 @@ final class Renderer {
         let (yy, luma) = try plane(p, 0), (cc, chroma) = try plane(p, 1)
         command.addCompletedHandler { _ in withExtendedLifetime((p, yy, cc)) {} }
         let wantsScale = fx.spatial && !fx.bypass && target.0 > w && target.1 > h
+        let wantsDownscale = target.0 < w || target.1 < h
         let scale = wantsScale ? spatial(w,h,target.0,target.1) : nil
         usingSpatial = scale != nil
         spatialFailed = wantsScale && !usingSpatial
+        usingDownscale = wantsDownscale
         let usage = scale?.colorTextureUsage ?? []
         let raw = try texture("decoded", w, h, usage)
-        try pass(command, decode, [luma, chroma, raw], SIMD4<Float>(full ? 0 : 16, full ? 255 : 219, full ? 255 : 224, kind))
+        // Non-interpolated and file frames bind their own plane twice. The
+        // shader takes the normal decode path unless the references are 2×.
+        var before = luma, after = luma
+        if let refs = frame.detailReferences {
+            let (cvA, a) = try plane(refs.0,0)
+            let (cvB, b) = try plane(refs.1,0)
+            before = a
+            after = b
+            command.addCompletedHandler { _ in withExtendedLifetime((refs,cvA,cvB)) {} }
+        }
+        try pass(command, decode, [luma, chroma, before, after, raw], SIMD4<Float>(full ? 0 : 16, full ? 255 : 219, full ? 255 : 224, kind))
         var image = raw
         if !fx.bypass && (fx.exposure != 0 || fx.saturation != 1 || fx.contrast != 1 || fx.denoise > 0) {
             image = try texture("graded", w, h, usage)
@@ -154,7 +187,16 @@ final class Renderer {
             scale.outputTexture = scaled
             scale.encode(commandBuffer: command)
             image = scaled
+        } else if wantsDownscale {
+            image = try downscale(image, to: target, key: "LanczosPicture", command: command)
         }
-        return RenderResult(picture: image, original: raw)
+        CVMetalTextureCacheFlush(cache, 0)
+        let original: MTLTexture
+        if wantsDownscale && fx.compare && !fx.bypass && image !== raw {
+            original = try downscale(raw, to: target, key: "LanczosOriginal", command: command)
+        } else {
+            original = image === raw && wantsDownscale ? image : raw
+        }
+        return RenderResult(picture: image, original: original)
     }
 }

@@ -26,6 +26,18 @@ final class LatencyTests: XCTestCase {
         XCTAssertEqual(v[3],17,accuracy:0.0001)
         XCTAssertEqual(v.dropFirst(2).reduce(0,+),v[0],accuracy:0.0001)
     }
+    func testExtrapolatedUsesForwardHalfStepTimestamp() throws {
+        let a = FrameStamp(pts: 10.000, arrival: 10.018)
+        let b = FrameStamp(pts: 10.034, arrival: 10.052)
+        let ext = b.extrapolated(after: a)
+        XCTAssertEqual(ext.pts, 10.051, accuracy: 0.0001)
+        XCTAssertEqual(ext.latest, 10.034, accuracy: 0.0001)
+        // Ready at 10.0535 (1.5 ms), released on 60 Hz slot at 10.0685, shown at 10.077 (26 ms total!)
+        let v = try XCTUnwrap(ext.finish(began: 10.0521, ready: 10.0536, draw: 10.0686, sent: 10.0690, shown: 10.0770))
+        XCTAssertEqual(v[0], 26.0, accuracy: 0.01)
+        XCTAssertEqual(v[3], -17.0, accuracy: 0.01)
+        XCTAssertEqual(v.dropFirst(2).reduce(0, +), v[0], accuracy: 0.0001)
+    }
     func testUnpresentedAndInvalidTimestampsCannotInflateResults() {
         let s = FrameStamp(pts: 10, arrival: 10.010)
         for time in [0, .nan, .infinity, 10.014] {

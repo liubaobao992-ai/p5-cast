@@ -4,6 +4,7 @@ let arguments = CommandLine.arguments
 if arguments.contains("--self-test") {
     do {
         try checkInterpolation()
+        try checkExtrapolation()
         try checkGPU()
         try checkFlow()
         try checkFirstCopies()
