@@ -1,0 +1,214 @@
+--- a/python/gamesub/compat_group.py
++++ b/python/gamesub/compat_group.py
+@@ -205,4 +205,12 @@
+         # retrieval window. Sample rescue at the configured police cadence.
+         self.minimum_interval = min(r.config.interval for r in police) if phase == 'rescue' else 0.
++        # P5 Cast submits one VASR window every 125 ms for unified police.
++        # Keep full stereo rescue on the original 250 ms grid. Between full
++        # windows, only query the mid mix instead of doubling all analysis.
++        self.interleave = (phase == 'rescue' and len(police) == 1
++                           and police[0].backend == 'police_unified'
++                           and self.minimum_interval == .25)
++        if self.interleave:
++            self.minimum_interval = .125
+         self.by_id = {r.id: r for r in police}
+         self.resources = self.complete_resources = frozenset(self.by_id)
+@@ -246,4 +254,9 @@
+                     lib.postings, lib.posting_rows = OrderedDict(), 0
+                     lib.last_diagnostics = dict(cache_hits=0, sqlite_reads=0)
++                    # P5 Cast keeps the original fast search and per-channel
++                    # rescue. The additional index is only for mid-mix rescue.
++                    if self.phase == 'rescue' and unified:
++                        from .p5_mid import expanded_search
++                        lib.mid_search = expanded_search(lib)
+                     opened[name] = lib
+                 except BaseException:
+@@ -334,7 +347,12 @@
+                     pcm = window.pcm(cfg, multichannel=True)
+                     duration = len(pcm)/cfg.rate
++                    cursor = getattr(window, 'sample_end', None)
++                    mid_only = (self.interleave and cursor is not None
++                                and cursor % round(.25 * window.rate) != 0)
+                     # Mid and unique original channels remain distinct. Counts
+                     # from different views never pool into one proposal.
+                     for view, samples in audio_views(pcm, window.channel_mask):
++                        if mid_only and view != 'mid':
++                            continue
+                         feature_views += 1
+                         query = defaultdict(set)
+@@ -362,8 +380,13 @@
+                                     lambda y: extractor._hashes(y, extractor.overlap_an), (0, HOP//2))
+                             for name, lib in members:
+-                                rows = (lib._candidates(query, duration, short_rescue=True)
++                                search = getattr(lib, 'mid_search', None) if view == 'mid' else None
++                                rows = ((search or lib)._candidates(query, duration, short_rescue=True)
+                                         if getattr(lib, 'track_postings', None) is not None
+                                         else lib._candidates(query, duration))
+                                 candidate_calls += 1
++                                if search and not rows:
++                                    from .p5_mid import supplement
++                                    rows = supplement(search, query, samples, duration)
++                                    candidate_calls += 1
+                                 if rows:
+                                     if (name, view) not in guards:
+@@ -375,5 +398,5 @@
+                     # the slower rescue owner opens a bounded template reader;
+                     # residual hashes nominate, while original PCM confirms.
+-                    if self.phase in ('rescue','all'):
++                    if not mid_only and self.phase in ('rescue','all'):
+                         for name,lib in members:
+                             sources=getattr(window,'police_sources',{}).get(name,())
+--- a/python/gamesub/priority_verify.py
++++ b/python/gamesub/priority_verify.py
+@@ -27,4 +27,5 @@
+         self.minimum_interval = getattr(provider, 'minimum_interval', 0.)
+         self.last_submitted = None
++        self.rescue_cursor = None
+         self.cv = threading.Condition()
+         self.pending = None
+@@ -49,6 +50,21 @@
+                            for c in groups.get('police', ())):
+                     return
+-            if self.last_submitted is not None and window.end-self.last_submitted < self.minimum_interval-1e-5:
++            # VASR v2 supplies a sample-aligned cursor. Tiny timestamp jitter
++            # must not turn a 250 ms rescue interval into a 375 ms interval.
++            # Only schedule from the cursor within a continuous PCM segment.
++            # Keep real timestamps for evidence, deadlines and discontinuities.
++            cursor = None
++            if self.source == 'rescue' and self.minimum_interval > 0:
++                end = getattr(window, 'sample_end', None)
++                segment = getattr(window, 'pcm_segment', None)
++                if end is not None and segment is not None:
++                    cursor = (window.rate, segment, end)
++            previous = self.rescue_cursor
++            if cursor and previous and cursor[:2] == previous[:2] and cursor[2] >= previous[2]:
++                if cursor[2] - previous[2] < round(self.minimum_interval * window.rate):
++                    return
++            elif self.last_submitted is not None and window.end-self.last_submitted < self.minimum_interval-1e-5:
+                 return
++            self.rescue_cursor = cursor
+             self.last_submitted = window.end
+             if self.pending is not None:
+@@ -64,4 +80,5 @@
+             self.pending = None
+             self.last_submitted = None
++            self.rescue_cursor = None
+             self.reset_pending = True
+             self.cv.notify()
+--- a/python/gamesub/police_sequence.py
++++ b/python/gamesub/police_sequence.py
+@@ -28,4 +28,5 @@
+     spectrum_offsets:set=field(default_factory=set)
+     published_until:float=-1e9
++    longer:object=None
+ 
+ class Sequence:
+@@ -134,4 +135,24 @@
+                         h.origin+(rt+(key&63))*HOP/sr>h.consumed_until):h.hashes.add((rt,key))
+     def _process(self,h,pcm,end,cache):
++        row = self._aligned_row(h,pcm,end,cache)
++        if (row is None or row['ok'] or not row['contrary'] or row['fit'] < .50
++                or h.published_until > -1e9 or row['hashes'] < 6):
++            return row
++        # Periodic audio can align strongly on one short block at the wrong lag.
++        # Fit a longer independent hypothesis once. Never pool either fit's
++        # verification blocks, and never move an already published match.
++        if h.longer is None:
++            h.longer = Hyp(h.rid,h.public,h.variant,h.n,h.view,h.origin,h.first,
++                           last=h.last,consumed_until=h.consumed_until)
++        alt = h.longer
++        alt.hashes = h.hashes
++        check = self._aligned_row(alt,pcm,end,cache,fit_blocks=2)
++        if (check and check['ok'] and check['blocks'] >= 2 and check['fit'] >= .55
++                and abs(alt.aligned-h.aligned) <= .005):
++            h.__dict__.update(vars(alt))
++            return check
++        return row
++
++    def _aligned_row(self,h,pcm,end,cache,fit_blocks=1):
+         sr,B,R=self.sr,self.B,self.radius;ref,pairs,_=self.features(h.rid)
+         if h.view not in pcm:return None
+@@ -144,9 +165,10 @@
+             k=qbase(h.origin)
+             for i in range(lo,hi):
+-                a=i*B;z=a+B;left=k+a-R;right=k+z+R
++                a=i*B;z=a+fit_blocks*B;left=k+a-R;right=k+z+R
++                if z>len(ref):continue
+                 if i in h.tried or left<0 or right>L or start+left/sr<h.consumed_until:continue
+                 h.tried.add(i);r=ref[a:z];y=q[left:right];power=r@r
+                 if power<1e-8:continue
+-                v=signal.correlate(y,r,mode='valid',method='fft')/np.sqrt(np.maximum(1e-20,_window_energy(y,B)*power))
++                v=signal.correlate(y,r,mode='valid',method='fft')/np.sqrt(np.maximum(1e-20,_window_energy(y,len(r))*power))
+                 w=abs(v);j=int(np.argmax(w));c=float(w[j])
+                 far=abs(np.arange(len(w))-j)>round(.012*sr)
+@@ -214,4 +236,10 @@
+                   and len(events)>=4 and rarity>=5 and recall>=.025)
+         ok=(strong or combined) and nh>=6 and negative<2 and end-h.last<.75
++        # A weak fit with contradictory blocks or mostly unsupported speech
++        # can match a shared prefix. Wait for a third independent block unless
++        # a clean, short match or independent spectral evidence supports it.
++        sparse_support = len(h.blocks) >= 10 and not combined
++        if (negative or sparse_support) and h.fit_corr < .50 and len(best) < 3 and h.published_until == -1e9:
++            ok = False
+         score=(min(1.,sum(s for _,s in best[:3]))+.25*h.fit_corr
+                +(.15*min(1,spec/24)+.15*min(1,recall/.15) if self.mode==2 else 0)-.22*min(2,negative))
+@@ -288,5 +316,5 @@
+                     if h.rid==alt['rid'] and abs(h.origin-alt['origin'])<=.08:
+                         h.consumed_until=end;h.blocks.clear();h.hashes.clear();h.intervals.clear()
+-                        h.fit=None;h.aligned=None;h.spectral=0;h.spectrum_stamp=-1e9
++                        h.longer=None;h.fit=None;h.aligned=None;h.spectral=0;h.spectrum_stamp=-1e9
+             winner=self._hypothesis(row)
+             self.emitted.append((public,o));self.states=[s for s in self.states if not(s.public==public and abs(s.origin-o)<.16)]
+--- a/native/compat/compat.cpp
++++ b/native/compat/compat.cpp
+@@ -140,4 +140,32 @@
+             }
+         }
++        // A key contributing to a retained +/-1 center must have at least
++        // minimum_votes neighbours (including itself) within +/-2. The hashed
++        // counts are an upper bound only: collisions never create a vote.
++        if (keys.size() >= 8192 && minimum_votes <= 255) {
++            constexpr unsigned bits = 21;
++            constexpr std::size_t slots = 1u << bits;
++            constexpr std::size_t mask = slots - 1;
++            auto bucket = [](std::uint64_t key) {
++                return static_cast<std::size_t>((key + (key >> 32) * 0x9e3779b1ULL) & mask);
++            };
++            // If |frame - time| can cross a track boundary use the exact path.
++            if (frame_bits <= 28) {
++                std::vector<unsigned char> upper(slots + 4, 0);
++                for (auto key : keys) {
++                    auto& count = upper[bucket(key) + 2];
++                    if (count != 255) ++count;
++                }
++                upper[0]=upper[slots]; upper[1]=upper[slots+1];
++                upper[slots+2]=upper[2]; upper[slots+3]=upper[3];
++                std::size_t keep = 0;
++                for (auto key : keys) {
++                    auto p = upper.data() + bucket(key);
++                    unsigned bound = p[0] + p[1] + p[2] + p[3] + p[4];
++                    if (bound >= minimum_votes) keys[keep++] = key;
++                }
++                keys.resize(keep);
++            }
++        }
+         sort_keys(keys);
+         // Merge keys-1, keys, keys+1, retaining exactly the baseline ascending centers.
+@@ -164,7 +192,10 @@
+         centers.resize(retained);
+         std::unordered_map<std::uint64_t, std::size_t> selected;
++        if (centers.empty()) { *output = result.release(); return 0; }
++        std::array<bool, 65536> selectedBuckets{};
+         std::unordered_set<std::uint64_t> tracks;
+         for (const auto& center : centers) {
+             selected.emplace(center.first, result->centers.size());
++            selectedBuckets[(center.first >> 32) & 65535] = true;
+             tracks.insert(center.first >> 32);
+             result->centers.push_back(center.first);
+@@ -177,5 +208,5 @@
+                 const std::uint64_t value = packed[row];
+                 const auto track = value >> frame_bits;
+-                if (!tracks.contains(track)) continue;
++                if (!selectedBuckets[track & 65535] || !tracks.contains(track)) continue;
+                 const auto frame = value & mask;
+                 const auto base = static_cast<std::int64_t>((track << 32) + frame + (std::uint64_t{1} << 31));

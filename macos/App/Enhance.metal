@@ -132,9 +132,15 @@ kernel void nv12(texture2d<float> y [[texture(0)]],
     raw.write(float4(saturate(rgb), 1), xy);
 }
 
-kernel void grade(texture2d<float> raw [[texture(0)]], texture2d<float, access::write> dst [[texture(1)]],
-                  constant float4 &p [[buffer(0)]], uint2 xy [[thread_position_in_grid]]) {
+struct GradeParameters {
+    float4 basic, tones, color, domainMin, domainScale;
+};
+
+kernel void grade(texture2d<float> raw [[texture(0)]], texture3d<float> lut [[texture(1)]],
+                  texture2d<float, access::write> dst [[texture(2)]],
+                  constant GradeParameters &g [[buffer(0)]], uint2 xy [[thread_position_in_grid]]) {
     if (xy.x >= dst.get_width() || xy.y >= dst.get_height()) return;
+    float4 p = g.basic;
     float2 step = 1.f/float2(dst.get_width(), dst.get_height());
     float2 uv = (float2(xy) + .5f) * step;
     float3 c = at(raw, uv);
@@ -153,7 +159,24 @@ kernel void grade(texture2d<float> raw [[texture(0)]], texture2d<float, access::
         c = mix(c, sum / amount, p.w);
     }
     c = (c * exp2(p.x) - .5) * p.y + .5;
-    c = mix(float3(luma(c)), c, p.z);
+    // SDR controls share the existing grade pass. Preserve the old exposure,
+    // contrast and saturation path exactly when the new controls are neutral.
+    c *= 1.f + float3(.24f, .03f, -.24f) * g.color.x + float3(.09f, -.16f, .09f) * g.color.y;
+    float y = saturate(luma(c));
+    float low = 1.f - smoothstep(.04f, .58f, y);
+    float high = smoothstep(.42f, .96f, y);
+    float mid = 4.f * y * (1.f - y);
+    c += .20f * (low * g.tones.x + high * g.tones.z) + .18f * mid * g.tones.y;
+    float range = saturate(max(c.r,max(c.g,c.b)) - min(c.r,min(c.g,c.b)));
+    c = mix(float3(luma(c)), c, p.z * (1.f + g.tones.w * (1.f - range)));
+    if (g.color.z > 0.f) {
+        float size = float(lut.get_width());
+        float3 value = saturate(c);
+        float3 index = saturate((value - g.domainMin.xyz) * g.domainScale.xyz);
+        // Normalized texture coordinates address texel centers, not corners.
+        float3 coord = (index * (size - 1.f) + .5f) / size;
+        c = mix(value, lut.sample(linearClamp, coord).rgb, g.color.z);
+    }
     dst.write(float4(saturate(c), 1), xy);
 }
 

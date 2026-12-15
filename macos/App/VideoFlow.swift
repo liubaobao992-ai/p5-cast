@@ -27,12 +27,15 @@ struct Report {
     var totalMS = 0.0, captureMS = 0.0, processMS = 0.0, presentMS = 0.0
     var outputWidth = 0, outputHeight = 0, drops = 0
     var inserted = 0, displayed = 0, shownInserts = 0
+    var generation: GenerationInfo?
 }
 
 final class Metrics {
     private let lock = NSLock()
     private let incoming = EventRate(), inserted = EventRate(), sent = EventRate(), shown = EventRate()
     private var data = Report()
+    private var generationStart = 0.0
+    private var lastGeneratedPresentation = 0.0
     private var presentedObserver: ((Double) -> Void)?
     init() {
         let start = CACurrentMediaTime()
@@ -49,27 +52,37 @@ final class Metrics {
     func warn(_ message: String) { lock.withLock { data.warning = message } }
     func generated() { lock.withLock { inserted.mark(at: CACurrentMediaTime()); data.inserted += 1 } }
     func submitted() { lock.withLock { sent.mark(at: CACurrentMediaTime()) } }
-    func presented(_ time: Double, generated: Bool,
+    func presented(_ time: Double, sent: Double, generation: GenerationInfo?,
                    totalMS: Double = 0, captureMS: Double = 0,
-                   processMS: Double = 0, presentMS: Double = 0,
+                   processMS: Double = 0,
                    interpolating: Bool = true) {
         guard time > 0 && time.isFinite else { return }
         var observer: ((Double) -> Void)?
         lock.withLock {
             shown.mark(at: time)
             data.displayed += 1
-            if generated { data.shownInserts += 1 }
+            if let generation {
+                data.shownInserts += 1
+                // A drawable submitted before a mode change can finish afterwards.
+                if sent >= generationStart && time >= lastGeneratedPresentation {
+                    data.generation = generation
+                    lastGeneratedPresentation = time
+                }
+            }
             smooth(&data.totalMS, with: totalMS, upperBound: 500)
             smooth(&data.captureMS, with: captureMS, upperBound: 500)
-            if !generated && !interpolating { data.processMS = 0 }
+            if generation == nil && !interpolating { data.processMS = 0 }
             else { smooth(&data.processMS, with: processMS, upperBound: 500) }
-            smooth(&data.presentMS, with: presentMS, upperBound: 500)
+            smooth(&data.presentMS, with: (time - sent) * 1000, upperBound: 500)
             observer = presentedObserver
         }
         observer?(time)
     }
     func resetLatency() {
         lock.withLock {
+            generationStart = CACurrentMediaTime()
+            data.generation = nil
+            lastGeneratedPresentation = 0
             data.totalMS = 0
             data.captureMS = 0
             data.processMS = 0
@@ -102,6 +115,7 @@ final class Metrics {
             data.generated = inserted.value(at: now)
             data.submitted = sent.value(at: now)
             data.presented = shown.value(at: now)
+            if now - lastGeneratedPresentation > 1 { data.generation = nil }
             return data
         }
     }
@@ -331,14 +345,14 @@ final class VideoFlow {
                                 } catch {
                                     self.extrapLock.withLock { self.extrapFailed = true }
                                     self.extrapolator = nil
-                                    self.metrics.warn("外推不可用，已回退到原帧 · " + error.localizedDescription)
+                                    self.metrics.warn("外推不可用 · " + error.localizedDescription)
                                 }
                             }
                         }
-                        // Defer live extrapolation by 2 ms so the original frame's 0.2 ms GPU render
-                        // completes completely uncontested before the 4.5 ms optical flow pass runs.
+                        // Defer live extrapolation briefly so the original frame's GPU render
+                        // submits uncontested before the optical flow pass runs.
                         if frame.liveCapture {
-                            extrapQueue.asyncAfter(deadline: .now() + 0.002, execute: runExtrapolation)
+                            extrapQueue.asyncAfter(deadline: .now() + 0.0008, execute: runExtrapolation)
                         } else {
                             extrapQueue.async(execute: runExtrapolation)
                         }

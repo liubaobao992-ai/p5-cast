@@ -1,6 +1,6 @@
 # P5 Cast
 
-Native Apple Silicon low-latency console capture & 2560×1440 motion extrapolation (`macOS 26+`), forked from [Likely7/Veyra-NRVideo](https://github.com/Likely7/Veyra-NRVideo) (`GPL-3.0`).
+Native Apple Silicon low-latency console capture, 2560×1440 motion extrapolation, real-time color grading & `.cube` 3D LUTs, and GTA VI Police Radio subtitles (`macOS 26+`), forked from [Likely7/Veyra-NRVideo](https://github.com/Likely7/Veyra-NRVideo) (`GPL-3.0`).
 
 - [English Homepage](README.md)
 - [简体中文说明](README_CN.md)

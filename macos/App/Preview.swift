@@ -48,7 +48,7 @@ final class Presenter: NSObject, MTKViewDelegate {
     private func updateCanvas(_ view: MTKView) {
         guard let window = view.window else { return }
         let copyOutput = state.kind == .card && state.fullscreen && state.fullscreenMode == .uhd &&
-            state.options.fastLive && state.effects.spatial && !state.effects.compare && !state.effects.bypass
+            state.effects.spatial && !state.effects.compare && !state.effects.bypass
         let framebufferOnly = !copyOutput
         if view.framebufferOnly != framebufferOnly { view.framebufferOnly = framebufferOnly }
         let pixels = view.convertToBacking(view.bounds).size
@@ -68,8 +68,8 @@ final class Presenter: NSObject, MTKViewDelegate {
     func configure(_ view: MTKView) {
         updateCanvas(view)
         let options = state.options
-        let direct = DisplayTiming.lowDelay(live: state.kind == .card, rate: options.rate,
-                                            doubling: options.interpolate, hz: state.displayHz)
+        let direct = DisplayTiming.directLive(live: state.kind == .card, rate: options.rate,
+                                              doubling: options.interpolate, hz: state.displayHz)
         let flow = direct ? state.flow : nil
         guard drivenFlow !== flow || view.isPaused != direct else { return }
         drivenFlow?.onFramesReady(nil)
@@ -107,13 +107,14 @@ final class Presenter: NSObject, MTKViewDelegate {
             }
             state.pollMovie()
             let effects = state.effects, orientation = state.orientation
-            let liveCapture = state.kind == .card && state.options.interpolate
-            let liveExtrapolate = liveCapture && state.options.extrapolate
-            let pairedCapture = liveCapture && !state.options.extrapolate
+            let liveCard = state.kind == .card
+            let liveInterpolate = liveCard && state.options.interpolate
+            let liveExtrapolate = liveInterpolate && state.options.extrapolate
+            let pairedCapture = liveInterpolate && !state.options.extrapolate
             // Keep the layer's third drawable available. A separate 60 Hz
             // display can hold both front and pending surfaces for scanout.
             // With only two, nextDrawable may block for two refreshes.
-            let next = flow.frames.pop(livePair: pairedCapture, liveSingle: liveExtrapolate)
+            let next = flow.frames.pop(livePair: pairedCapture, liveSingle: liveCard && !pairedCapture)
             let drawTime = CACurrentMediaTime()
             guard let frame = next ?? last,
                   next != nil || sizeChanged || lastSettings != effects || lastOrientation != orientation
@@ -131,7 +132,7 @@ final class Presenter: NSObject, MTKViewDelegate {
                 let expected = view.drawableSize
                 var earlyTarget: (Int, Int)?
                 var prepared: RenderResult?
-                if liveCapture && !rotated && expected.width > 1 && expected.height > 1 {
+                if liveCard && !rotated && expected.width > 1 && expected.height > 1 {
                     let ratio = min(expected.width / iw, expected.height / ih)
                     let ew = max(1, Int((iw * ratio).rounded())), eh = max(1, Int((ih * ratio).rounded()))
                     earlyTarget = (ew, eh)
@@ -184,7 +185,8 @@ final class Presenter: NSObject, MTKViewDelegate {
                 }
                 let metrics = flow.metrics
                 if let next {
-                    let inserted = next.generated
+                    let generation = next.generation
+                    let inserted = generation != nil
                     let interpolating = state.options.interpolate
                     let stamp = next.trace
                     let sent = CACurrentMediaTime()
@@ -198,9 +200,8 @@ final class Presenter: NSObject, MTKViewDelegate {
                             captureMS = (stamp.arrival - stamp.latest) * 1000
                             processMS = inserted && stamp.ready > stamp.began ? (stamp.ready - stamp.began) * 1000 : 0
                         }
-                        let presentMS = (shown - sent) * 1000
-                        metrics.presented(shown, generated: inserted, totalMS: totalMS,
-                                          captureMS: captureMS, processMS: processMS, presentMS: presentMS,
+                        metrics.presented(shown, sent: sent, generation: generation, totalMS: totalMS,
+                                          captureMS: captureMS, processMS: processMS,
                                           interpolating: interpolating)
                         if LatencyProbe.enabled, let stamp {
                             LatencyProbe.shared.add(Observation(trace: stamp, inserted: inserted, draw: drawTime, sent: sent, shown: shown))

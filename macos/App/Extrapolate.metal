@@ -553,20 +553,22 @@ kernel void extrapolateY(texture2d<float, access::sample> prevY [[texture(0)]],
 
     float warped = sampleBicubic16CrispY(currY, pixelPos - 0.5f * uFull, fullSize);
 
-    // Dual-frame disocclusion synthesis & low-confidence fallback.
+    // Dual-frame disocclusion synthesis & low-confidence fallback (only when needed).
     float holeMix = ef.w * cut;
-    float2 bgU = bgFlow.sample(linClamp, st).xy * scale;
-    float bgCurr = sampleBicubic16CrispY(currY, pixelPos - 0.5f * bgU, fullSize);
-    float bgPrev = sampleBicubic16CrispY(prevY, pixelPos - 1.5f * bgU, fullSize);
-    float bgAgree = 1.0f - smoothstep(0.03f, 0.12f, abs(bgCurr - bgPrev));
-    float bgFill = mix(bgCurr, 0.5f * (bgCurr + bgPrev), bgAgree);
+    if (holeMix > 0.05f || conf < 0.99f) {
+        float2 bgU = bgFlow.sample(linClamp, st).xy * scale;
+        float bgCurr = sampleBicubic16CrispY(currY, pixelPos - 0.5f * bgU, fullSize);
+        float bgPrev = sampleBicubic16CrispY(prevY, pixelPos - 1.5f * bgU, fullSize);
+        float bgAgree = 1.0f - smoothstep(0.03f, 0.12f, abs(bgCurr - bgPrev));
+        float bgFill = mix(bgCurr, 0.5f * (bgCurr + bgPrev), bgAgree);
 
-    if (holeMix > 0.05f) {
-        warped = mix(warped, bgFill, holeMix * 0.80f);
-    }
-    if (conf < 0.99f) {
-        float fallback = mix(cRaw, bgFill, bgAgree * 0.7f);
-        warped = mix(fallback, warped, conf);
+        if (holeMix > 0.05f) {
+            warped = mix(warped, bgFill, holeMix * 0.80f);
+        }
+        if (conf < 0.99f) {
+            float fallback = mix(cRaw, bgFill, bgAgree * 0.7f);
+            warped = mix(fallback, warped, conf);
+        }
     }
 
     float finalY = staticHud > 0.0f ? mix(warped, cRaw, staticHud) : warped;
@@ -637,18 +639,20 @@ kernel void extrapolateUV(texture2d<float, access::sample> prevUV [[texture(0)]]
     float2 warped = sampleBicubic16UV(currUV, pixelPos - 0.5f * uChroma, uvSize);
 
     float holeMix = ef.w * cut;
-    float2 bgU = bgFlow.sample(linClamp, st).xy * scale;
-    float2 bgCurr = sampleBicubic16UV(currUV, pixelPos - 0.5f * bgU, uvSize);
-    float2 bgPrev = sampleBicubic16UV(prevUV, pixelPos - 1.5f * bgU, uvSize);
-    float bgAgree = 1.0f - smoothstep(0.03f, 0.12f, length(bgCurr - bgPrev));
-    float2 bgFill = mix(bgCurr, 0.5f * (bgCurr + bgPrev), bgAgree);
+    if (holeMix > 0.05f || conf < 0.99f) {
+        float2 bgU = bgFlow.sample(linClamp, st).xy * scale;
+        float2 bgCurr = sampleBicubic16UV(currUV, pixelPos - 0.5f * bgU, uvSize);
+        float2 bgPrev = sampleBicubic16UV(prevUV, pixelPos - 1.5f * bgU, uvSize);
+        float bgAgree = 1.0f - smoothstep(0.03f, 0.12f, length(bgCurr - bgPrev));
+        float2 bgFill = mix(bgCurr, 0.5f * (bgCurr + bgPrev), bgAgree);
 
-    if (holeMix > 0.05f) {
-        warped = mix(warped, bgFill, holeMix * 0.80f);
-    }
-    if (conf < 0.99f) {
-        float2 fallback = mix(cRaw, bgFill, bgAgree * 0.7f);
-        warped = mix(fallback, warped, conf);
+        if (holeMix > 0.05f) {
+            warped = mix(warped, bgFill, holeMix * 0.80f);
+        }
+        if (conf < 0.99f) {
+            float2 fallback = mix(cRaw, bgFill, bgAgree * 0.7f);
+            warped = mix(fallback, warped, conf);
+        }
     }
 
     float2 finalUV = staticHud > 0.0f ? mix(warped, cRaw, staticHud) : warped;

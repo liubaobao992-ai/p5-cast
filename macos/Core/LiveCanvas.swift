@@ -7,8 +7,9 @@ public enum CaptureFullscreenMode: String {
 
     public static func preferred(stored: String?, legacyQHD: Bool?) -> Self {
         if let stored, let mode = Self(rawValue: stored) { return mode }
-        // Default to native 2K (2560x1440) low-latency fullscreen unless opted into native quality.
-        return legacyQHD == false ? .native : .qhd
+        // Default to 4K (3840x2160) MetalFX low-latency fullscreen for best image quality.
+        if let legacyQHD { return legacyQHD ? .qhd : .native }
+        return .uhd
     }
 }
 

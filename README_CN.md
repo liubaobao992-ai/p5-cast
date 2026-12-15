@@ -4,19 +4,31 @@
 
 # P5 Cast
 
-**Apple Silicon 原生低延迟 PS5 / 采集卡 2K 外推补帧与 Metal 画质增强工具（`macOS 26+`）**
+**Apple Silicon 原生低延迟 PS5 / 采集卡 2K 外推补帧、实时调色与 GTA VI 警频字幕工具（`macOS 26+`）**
 
 *基于开源项目 [Likely7/Veyra-NRVideo](https://github.com/Likely7/Veyra-NRVideo)（`GPL-3.0`）重构与更名换标，保留跨平台源码树与完整上游致谢*
 
-[📖 macOS 使用、实测与构建指南](docs/MACOS.md) · [🌐 English](README.md) · [⚖️ GPL-3.0 协议](LICENSE) · [📄 许可说明](NOTICE.md)
+[⬇ 下载最新版本](https://github.com/liubaobao992-ai/p5-cast/releases) · [📖 macOS 完整文档与实测](docs/MACOS.md) · [🌐 English](README.md) · [⚖️ GPL-3.0 协议](LICENSE) · [📄 许可说明](NOTICE.md)
 
 </div>
 
-### P5 Cast (macOS v3) 核心特性
-- **原生 2560×1440 前向运动外推（`Extrapolator v3`）**：原帧零前瞻直出（60 Hz 戴尔屏下应用内延迟约 `22.7 ms`），后台独立 Metal 队列融合 `Y + Cb + Cr + 梯度 + Soft Census` 多特征金字塔、`L3/L2` 空间 PatchMatch 传播（稳定追踪细小高速物体）、三帧时间先验与急停阻尼、解耦置信度抗重影以及 16-tap Bicubic Catmull-Rom 变形，在 M3 Ultra 上仅约 `4.6 ms` GPU 耗时即可生成原生 `2560×1440` 补帧（替代旧版 720p 内插）。
-- **单帧 60 Hz 独立节拍**：原帧到达即单独送显，外推 `+0.5` 帧在交替 60 Hz 采集槽位准时释放，消除双帧连发排队，实测全屏 **`59.91 FPS` / 0 丢帧**。
-- **静态 HUD 双平面锁定 + 亮度引导色度 + CAS**：原生 2K 锁定静止 HUD 亮度与色度边缘（实测误差 0），对 4:2:0 NV12 启用亮度边缘引导色度重建消除彩边，配合对比度自适应锐化（CAS）与 MetalFX 空间放大（全屏可按 `⌥⌘2` / `⌥⌘4` 秒切 2K / 4K）。
-- **从源码构建**：
+## 项目介绍
+
+**P5 Cast** 是一款专为 **Apple Silicon（M 系列芯片）Mac** 打造的原生低延迟主机采集与视频增强应用（基于 `Swift` + `Metal` + `AVFoundation`），主要解决用 USB 采集卡在 Mac 上接 **PS5 / 主机玩 30 帧游戏时“全屏清晰度低、延迟高、补帧有重影”** 的痛点：
+
+- **原生 2560×1440 前向运动外推（`Extrapolator v3`）**：原帧到达后**零前瞻立即送显**（60 Hz 屏下应用内延迟约 `22.7 ms`），后台独立 Metal 队列融合多特征金字塔、`L3/L2` 空间 PatchMatch 传播（稳定追踪 24 px 细小高速物体）、三帧时间先验与急停阻尼、解耦置信度抗重影以及 16-tap Bicubic Catmull-Rom 变形，在 M3 Ultra 上仅约 `4.6 ms` GPU 耗时即可生成**原生 2560×1440** 补帧（替代旧版 720p 内插）。
+- **单帧 60 Hz 独立节拍**：原帧到达即单独提交，外推 `+0.5` 帧在交替 60 Hz 采集槽位准时释放，消除双帧连发排队；实测全屏稳定 **`59.91 FPS` / 0 丢帧**，并锁定静止 HUD 亮度与色度边缘（误差 `0`）、叠加亮度引导 4:2:0 色度重建与 CAS 锐化。
+- **全屏 4K / 2K 自由切换**：默认开启 **4K（`3840×2160`，MetalFX 空间放大）**与「极速外推 · 按输入分辨率」，可随时用菜单或 `⌥⌘2` / `⌥⌘4` 在 2K 与 4K 之间秒切。
+- **实时调色与 `.cube` 3D LUT**：支持曝光、对比度、高光/中间调/阴影、色温/色调、饱和度/自然饱和度实时微调，内置 5 套风格 LUT，支持拖入或按 `⌘L` 导入自定义 `.cube` 3D LUT，支持 `⌥⌘C` 左右对照原图。
+- **GTA VI 警频中文字幕前端与本地识别补丁**：集成可拖动、全屏比例同步的警频字幕悬浮窗（`⌥⌘P` 开关 / `⇧⌘P` 调位置），并在 [macos/PoliceRadio](macos/PoliceRadio/README.md) 提供面向 [Veyra-LocalizationPlus v2.2.5.2](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/v2.2.5.2) 的本机音频指纹增强补丁与测试工具（遵守 `GPL-3.0`）。
+
+---
+
+## 使用方法
+
+### 1. 安装或下载运行
+- 前往 [Releases 页面](https://github.com/liubaobao992-ai/p5-cast/releases) 下载最新 `P5-Cast-macOS-arm64.zip`（建议核对 `SHA256SUMS.txt`），解压后将 `P5 Cast.app` 拖入「应用程序」或直接打开。
+- 也可从源码构建最新版本（需 Xcode、Swift 6.4+、CMake 3.24+）：
   ```sh
   cmake -S . -B ../build-mac -DCMAKE_BUILD_TYPE=Release
   cmake --build ../build-mac -j 2
@@ -24,6 +36,40 @@
   cmake --install ../build-mac --prefix "$PWD/.."
   open "../P5 Cast.app"
   ```
+
+### 2. 用采集卡玩 PS5（30 帧补 60 帧）
+1. PS5 的 HDMI 输出接采集卡 `HDMI IN`，USB 线接 Mac（确保 OBS 等其他软件未占用同一采集卡）。
+2. 打开 **P5 Cast**，点击「采集卡」（或 `⌘K`），选择设备并选用 **`2560×1440 · 60.00 FPS`**（需要更低负载可选 `1920×1080`），点击「开始采集」并允许系统相机权限。
+3. **关键帧率开关**：若采集卡输入为 **60 Hz** 而游戏本身锁定 **30 帧**，保持勾选 **「输入是 60 Hz，但游戏以 30 帧运行」**；若游玩原生 **60 帧**游戏，请取消勾选，否则会隔帧丢弃原生画面。
+4. 声音监听默认关闭，如需要可在「采集卡 → 声音监听」选择音频输入并授权麦克风（走系统默认输出）。
+5. 将窗口拖到外接显示器，双击画面或按 `⌃⌘F` 进入全屏（`Esc` 退出）。可在右侧「画面调整 → 帧生成」中对比或切换外推 / VideoToolbox 双帧内插 / 原帧模式。
+
+### 3. 实时调色、3D LUT 与警频字幕
+- **调色 / LUT**：按 `⌘I` 展开右侧「画面调整」面板，在「调色」或「LUT」页调整；可直接把 `.cube` 文件拖进窗口或按 `⌘L` 导入（保存在 `~/Library/Application Support/P5 Cast/LUTs/`）；按 `⌥⌘C` 随时对比原图与调色后效果。
+- **警频中文字幕**：按 `⌥⌘P`（或点菜单「显示 → 警频中文字幕」）开启；拖住字幕框即可调整位置，无对讲时按 `⇧⌘P` 可预览调节定位框。
+
+### 4. 常用快捷键一览
+
+| 快捷键 | 功能说明 | 快捷键 | 功能说明 |
+| --- | --- | --- | --- |
+| `⌘K` | 选择并打开采集卡 | `⌃⌘F` / 双击 | 进入 / 退出全屏（`Esc` 退出） |
+| `⌘O` | 打开本地视频文件 | `⌥⌘4` / `⌥⌘2` | 切换 4K / 2K 低延迟全屏 |
+| `⌘D` | 播放内置 Metal 演示 | `⌥⌘C` | 原图 / 调色后左右对照 |
+| `⌘I` | 展开 / 收起右侧「画面调整」 | `⌥⌘S` | 显示 / 隐藏详细性能统计 |
+| `⌘L` | 导入 `.cube` 3D LUT | `⌥⌘P` / `⇧⌘P` | 开关警频字幕 / 调整字幕位置 |
+| `⌘.` | 停止当前来源并释放设备 | 空格 / `←` `→` | 本地视频暂停与 5 秒步进 |
+
+---
+
+## 注意事项（必读）
+
+1. **硬件与系统要求**：仅支持 **Apple Silicon（arm64）Mac** 且需 **macOS 26 及以上**系统；不适配 Intel Mac，也不包含 Windows 版的神经网络模型、DLSS、网络串流或录制导出功能。
+2. **首次打开“未公证 / 无法验证开发者”提示**：Release 为本地临时签名（ad-hoc `-`），未购买 Apple 开发者公证。首次打开如果系统拦截，请**右键点击 `P5 Cast.app` → 选择「打开」**，或到「系统设置 → 隐私与安全性」中点击「仍要打开」。自行重新编译后系统可能会要求重新授予相机与麦克风权限。
+3. **关于 Release 安装包与 GTA VI 警频库体积**：
+   - GitHub 单文件上传上限为 `2 GiB`，因此 Release 中仅提供约 **`2.5 MB` 的轻量本体应用**（含采集、2K 外推补帧、Metal 调色/LUT 及字幕前端，**不包含约 `6.2 GiB` 的本地警频运行环境与音频库**）。
+   - 如需开启警频中文字幕，需本机已部署 `~/Library/Application Support/P5 Cast/PoliceRadio/`（含 `runtime/bin/python3`、`resources.json` 与音频索引，详见 [macos/PoliceRadio/README.md](macos/PoliceRadio/README.md) 与 [docs/MACOS.md](docs/MACOS.md)）；若采集卡音频名与视频设备名不一致，请在「采集卡 → 声音监听」手动选择对应音频输入。
+4. **SDR 与模式限制**：仅支持 **SDR** 输入与 SDR `.cube` 3D LUT（UTF-8、网格边长 `2–65`、最大 `24 MB`），不支持 HDR / Log 自动色彩空间转换；若主机开启了 HDR 导致发灰/过曝，请先在 PS5 关闭 HDR。开启「原图」或「左右对照（`⌥⌘C`）」期间会暂停补帧。
+5. **采集卡独占与安全校验**：同一时间仅允许一个应用访问 USB 采集卡，开启前请先退出 OBS 等软件。下载 Release 后建议先核对同页的 `SHA256SUMS.txt` 再运行。
 
 ---
 

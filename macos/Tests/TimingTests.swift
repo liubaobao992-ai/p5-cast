@@ -95,6 +95,10 @@ extension TimingTests {
         XCTAssertFalse(DisplayTiming.lowDelay(live: true, rate: 30, doubling: true, hz: 100))
         XCTAssertFalse(DisplayTiming.lowDelay(live: false, rate: 30, doubling: true, hz: 60))
         XCTAssertFalse(DisplayTiming.lowDelay(live: true, rate: 60, doubling: false, hz: 60))
+        XCTAssertTrue(DisplayTiming.directLive(live: true, rate: 60, doubling: false, hz: 60))
+        XCTAssertTrue(DisplayTiming.directLive(live: true, rate: 60, doubling: false, hz: 120))
+        XCTAssertTrue(DisplayTiming.directLive(live: true, rate: 30, doubling: true, hz: 60))
+        XCTAssertFalse(DisplayTiming.directLive(live: false, rate: 60, doubling: false, hz: 60))
     }
 
     func testMinimumPresentationDurationOnlyPacesOneTwentyHzLivePairs() throws {

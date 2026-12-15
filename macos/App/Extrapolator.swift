@@ -275,6 +275,19 @@ final class Extrapolator {
             enc.setTexture(fwdRaw[step], index: 1)
             enc.setTexture(fwdSmooth[step], index: 2)
             dispatch(enc, pSmooth, fw, fh)
+
+            if pyrIdx == 2 || pyrIdx == 1 {
+                enc.setTexture(pyrA[pyrIdx], index: 0)
+                enc.setTexture(pyrB[pyrIdx], index: 1)
+                enc.setTexture(fwdSmooth[step], index: 2)
+                enc.setTexture(fwdRaw[step], index: 3)
+                dispatch(enc, pProp, fw, fh)
+
+                enc.setTexture(pyrA[pyrIdx], index: 0)
+                enc.setTexture(fwdRaw[step], index: 1)
+                enc.setTexture(fwdSmooth[step], index: 2)
+                dispatch(enc, pSmooth, fw, fh)
+            }
         }
 
         // Global scene-cut metric on L2 bwdFlow (index 3 in bwdSmooth).
@@ -331,7 +344,7 @@ final class Extrapolator {
         cachedATime = curr.time
         hasTemporalFlow = true
 
-        var result = VideoFrame(output, time: targetTime, generated: true)
+        var result = VideoFrame(output, time: targetTime, method: .extrapolation)
         result.liveCapture = curr.liveCapture
         return result
     }

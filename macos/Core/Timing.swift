@@ -83,6 +83,14 @@ public enum DisplayTiming {
         return live && doubling && (29.5...30.5).contains(rate) && (sixty || oneTwenty)
     }
 
+    /// Wake the Metal view immediately for live paired interpolation and single-frame passthrough.
+    public static func directLive(live: Bool, rate: Double, doubling: Bool, hz: Double) -> Bool {
+        if lowDelay(live: live, rate: rate, doubling: doubling, hz: hz) { return true }
+        let sixty = (59...61).contains(hz)
+        let oneTwenty = (118...122).contains(hz)
+        return live && !doubling && rate.isFinite && rate >= 15 && rate <= hz + 1.0 && (sixty || oneTwenty)
+    }
+
     /// Pace a 30->60 live pair across two refreshes on a 120 Hz panel.
     public static func minimumPresentationDuration(live: Bool, rate: Double,
                                                    doubling: Bool, hz: Double) -> Double? {

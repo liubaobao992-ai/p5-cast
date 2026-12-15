@@ -14,7 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationDidFinishLaunching(_ note: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         installMenu()
-        let width = min(1280, (NSScreen.main?.visibleFrame.width ?? 1420) - 70)
+        let width = min(1360, (NSScreen.main?.visibleFrame.width ?? 1420) - 70)
         let height = min(760, (NSScreen.main?.visibleFrame.height ?? 870) - 70)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
                               styleMask: [.titled,.resizable,.closable,.miniaturizable,.fullSizeContentView],
@@ -58,15 +58,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                   !(event.window?.firstResponder is NSTextView) else { return event }
             switch event.keyCode {
             case 49 where self.model.canPlay: self.model.togglePlay()
-            case 123 where self.model.kind == .file: self.model.seek(self.model.position-5)
-            case 124 where self.model.kind == .file: self.model.seek(self.model.position+5)
+            case 123 where self.model.kind == .file && !(event.window?.firstResponder is NSSlider): self.model.seek(self.model.position-5)
+            case 124 where self.model.kind == .file && !(event.window?.firstResponder is NSSlider): self.model.seek(self.model.position+5)
+            case 53 where self.model.positioningRadio: self.model.positioningRadio = false
             case 53 where self.model.fullscreen: self.mainWindow?.toggleFullScreen(nil)
             default: return event
             }
             return nil
         }
         if !VeyraLaunch.isAutomation {
-            mouseMoves = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+            mouseMoves = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
                 self?.handleMouseMoved(event)
                 return event
             }
@@ -180,6 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         app.addItem(withTitle: "退出 P5 Cast",action: #selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         let file = menu("文件")
         add(file,"打开视频…","o",#selector(openMovie))
+        add(file,"导入 LUT…","l",#selector(importLook))
         add(file,"选择采集卡…","k",#selector(card))
         add(file,"播放演示","d",#selector(demo))
         add(file,"停止当前来源",".",#selector(stop))
@@ -189,6 +191,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         add(view,"显示或隐藏画面调整","i",#selector(inspector))
         add(view,"切换原图对照","c",#selector(compare),[.command,.option])
         add(view,"显示详细统计","s",#selector(stats(_:)),[.command,.option])
+        add(view,"警频中文字幕","p",#selector(toggleRadio),[.command,.option])
+        add(view,"调整警频字幕位置","P",#selector(positionRadio),[.command,.shift])
+        add(view,"还原警频字幕位置","",#selector(resetRadioPosition))
         view.addItem(.separator())
         for (mode, title, shortcut) in [(CaptureFullscreenMode.uhd, "采集卡 4K 低延迟全屏", "4"),
                                        (.qhd, "采集卡 2K 低延迟全屏", "2"),
@@ -206,10 +211,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.windowsMenu = windows
     }
     @objc private func openMovie() { model.chooseFile() }
+    @objc private func importLook() { model.chooseLUT() }
     @objc private func card() { model.showDevices = true }
     @objc private func demo() { model.startDemo(play: true) }
     @objc private func stop() { model.stop() }
     @objc private func inspector() { model.inspector.toggle() }
+    @objc private func toggleRadio() { model.toggleRadio() }
+    @objc private func positionRadio() { model.positioningRadio.toggle() }
+    @objc private func resetRadioPosition() { model.radioPosition = RadioPosition() }
     @objc private func compare() { model.effects.bypass = false; model.effects.compare.toggle() }
     @objc private func stats(_ sender: NSMenuItem) {
         model.showStats.toggle()
@@ -226,6 +235,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             menuItem.state = model.fullscreenMode.rawValue == value ? .on : .off
         } else if menuItem.action == #selector(stats(_:)) {
             menuItem.state = model.showStats ? .on : .off
+        } else if menuItem.action == #selector(positionRadio) {
+            menuItem.state = model.positioningRadio ? .on : .off
+            return mainWindow?.attachedSheet == nil
+        } else if menuItem.action == #selector(toggleRadio) {
+            menuItem.state = model.policeSubtitles ? .on : .off
+            return mainWindow?.attachedSheet == nil
         }
         return true
     }

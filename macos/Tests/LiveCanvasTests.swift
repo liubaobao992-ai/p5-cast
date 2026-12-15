@@ -42,7 +42,7 @@ final class LiveCanvasTests: XCTestCase {
         XCTAssertFalse(CaptureFullscreenMode.native.lowLatency)
     }
     func testSavedFullscreenSelection() {
-        XCTAssertEqual(CaptureFullscreenMode.preferred(stored: nil, legacyQHD: nil), .qhd)
+        XCTAssertEqual(CaptureFullscreenMode.preferred(stored: nil, legacyQHD: nil), .uhd)
         XCTAssertEqual(CaptureFullscreenMode.preferred(stored: nil, legacyQHD: true), .qhd)
         XCTAssertEqual(CaptureFullscreenMode.preferred(stored: nil, legacyQHD: false), .native)
         XCTAssertEqual(CaptureFullscreenMode.preferred(stored: "qhd", legacyQHD: true), .qhd)

@@ -88,6 +88,7 @@ func checkGPU() throws {
     var settings = Effects()
     settings.spatial = false
     let raw = try pixels(frame, settings, 1280, 720)
+    try checkColorPipeline(pixels: pixels)
     let top = (220*1280+320)*4
     let bright = max(raw[top], raw[top+17*4])
     try require(raw[0] < 2 && bright > 252 && raw[3] == 255, "NV12 视频范围黑白电平有误")
@@ -197,14 +198,31 @@ func checkFlow() throws {
     try require(probe.frames.pop()?.generated == false && probe.frames.pop() == nil, "transition interpolated against stale frames")
 
     let latency = Metrics()
-    latency.presented(1, generated: true, totalMS: 42, captureMS: 12,
-                      processMS: 7, presentMS: 3)
+    let shown = CACurrentMediaTime()
+    let info = GenerationInfo(method: .interpolation, width: 1280, height: 720)
+    latency.presented(shown, sent: shown - 0.003, generation: info, totalMS: 42, captureMS: 12, processMS: 7)
+    latency.presented(shown + 0.016, sent: shown, generation: nil)
     latency.gpu(5)
     let measured = latency.snapshot()
+    try require(measured.generation == info && measured.shownInserts == 1, "原帧覆盖了最近呈现的补帧尺寸")
+    let requested = FlowOptions(fps: 60, mode: .game, displayHz: 60, fastLive: true, extrapolate: true)
+    try require(measured.modeText(for: requested) == "游戏 30→60 · 插帧推理 1280×720",
+                "外推回退时应显示实际插帧尺寸")
+    try require(measured.modeText(for: sixty) == "原帧" && Report().modeText(for: requested) == "原帧",
+                "未补帧时不应显示倍帧或补帧尺寸")
+    var other = Report()
+    other.generation = GenerationInfo(method: .extrapolation, width: 1920, height: 1080)
+    try require(other.modeText(for: requested, short: true) == "外推 1920×1080", "外推尺寸不应写死为 2K")
+    print("HUD · actual presented generation, fallback, 60 Hz passthrough and 1080p extrapolation OK")
     try require(measured.totalMS > 0 && measured.captureMS > 0 && measured.processMS > 0 &&
                 measured.presentMS > 0 && measured.gpuMS > 0, "延迟自检未建立样本")
     latency.resetLatency()
     let cleared = latency.snapshot()
+    latency.presented(shown + 0.032, sent: shown - 0.001, generation: info)
+    try require(cleared.generation == nil && latency.snapshot().generation == nil, "切换模式后显示旧补帧尺寸")
+    let expired = Metrics()
+    expired.presented(shown - 2, sent: shown - 2.01, generation: info)
+    try require(expired.snapshot().generation == nil, "停止补帧后仍显示旧补帧尺寸")
     try require(cleared.totalMS == 0 && cleared.captureMS == 0 && cleared.processMS == 0 &&
                 cleared.presentMS == 0 && cleared.gpuMS == 0, "完整流重置未清空延迟")
     print("Latency stamps · real VT midpoint, live transition and original frame trace OK")
@@ -239,6 +257,8 @@ func checkUHD() throws {
             previous.liveCapture = live
             current.liveCapture = live
             let mid = try engine.midpoint(previous, current)
+            try require(mid.generation == GenerationInfo(method: .interpolation, width: engine.modelWidth,
+                                                        height: engine.modelHeight), "插帧尺寸误用了显示尺寸")
             if #available(macOS 27, *), engine.modelWidth == 1920, engine.modelHeight == 1080 {
                 try require(engine.usedJointSubmission == live, "采集与文件插帧路径选择错误")
             }
@@ -464,7 +484,7 @@ private func checkMidpointEdges() throws {
         if y >= 11 && (26..<30).contains(x) { return 200 }
         return 48
     }
-    var middle = VideoFrame(model, time: CMTime(value: 1, timescale: 60), generated: true)
+    var middle = VideoFrame(model, time: CMTime(value: 1, timescale: 60), method: .interpolation)
     middle.presentationSize = (64, 32)
     middle.detailReferences = (reference, reference)
     let renderer = try Renderer(device: device)
@@ -661,6 +681,8 @@ func checkExtrapolation() throws {
     try require(flow.frames.pop(liveSingle: true)?.generated == false, "第二张原帧未立即输出")
     flow.submit(s3, options: opts); flow.drain()
     let released = flow.frames.pop(liveSingle: true)
+    try require(released?.generation == GenerationInfo(method: .extrapolation, width: w, height: h),
+                "没有记录实际外推帧尺寸")
     try require(released?.generated == true && released?.width == w && released?.height == h,
                 "60 Hz 重复槽位未释放原生 2560×1440 外推帧")
     try require(wakes.allSatisfy { $0 == 1 }, "外推模式应逐帧单发而非成对连发")

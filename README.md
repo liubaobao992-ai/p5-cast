@@ -4,19 +4,30 @@
 
 # P5 Cast
 
-**Native Apple Silicon Low-Latency Console Capture & 2560×1440 Motion-Extrapolation App (`macOS 26+`)**
+**Native Apple Silicon Low-Latency Console Capture, 2560×1440 Motion Extrapolation, Color Grading & Police Radio Subtitles (`macOS 26+`)**
 
 *Forked from [Likely7/Veyra-NRVideo](https://github.com/Likely7/Veyra-NRVideo) (`GPL-3.0`) · Rebranded & optimized for 60 Hz PS5 / USB Capture Cards*
 
-[📖 macOS Guide & Build Instructions](docs/MACOS.md) · [🇨🇳 简体中文](README_CN.md) · [⚖️ GPL-3.0 License](LICENSE) · [📄 Notices](NOTICE.md)
+[⬇ Releases](https://github.com/liubaobao992-ai/p5-cast/releases) · [🇨🇳 简体中文完整说明](README_CN.md) · [📖 macOS Guide & Benchmarks](docs/MACOS.md) · [⚖️ GPL-3.0 License](LICENSE) · [📄 Notices](NOTICE.md)
 
 </div>
 
-### Key Features of P5 Cast (macOS v3)
-- **Native 2560×1440 Forward Motion Extrapolation (`Extrapolator v3`)**: Zero-lookahead original frames presented immediately (`~22.7 ms` in-app on 60 Hz display) while an async Metal optical-flow pipeline (`Y + Cb + Cr + gradient + Soft Census`, `L3/L2` spatial PatchMatch propagation, 3-frame temporal prior & acceleration damping, decoupled confidence anti-ghosting, 16-tap Bicubic Catmull-Rom) synthesizes native `2560×1440` extrapolated frames in `~4.6 ms` on M3 Ultra.
-- **Single-Frame 60 Hz Pacing**: Releases original frames immediately upon capture arrival and releases extrapolated `+0.5` frames on the alternating 60 Hz transport slot — eliminating paired-frame queuing (`59.91 FPS`, `0` drops in 2K fullscreen benchmark).
-- **Static HUD & Chroma Protection + CAS**: Locks stationary high-contrast HUD luma & chroma edges at native 2K, uses Joint Luma-Guided chroma upsampling on 4:2:0 NV12, and applies Contrast-Adaptive Sharpening (CAS) + MetalFX Spatial 4K upscaling (`⌥⌘2` for 2K / `⌥⌘4` for 4K).
-- **Quick Build**:
+## Overview
+
+**P5 Cast** is a native `Swift` + `Metal` + `AVFoundation` macOS application for Apple Silicon Macs, built for ultra-low-latency USB capture card gaming (e.g., PS5 30 FPS titles extrapolated to 60 FPS) and real-time Metal enhancement:
+
+- **Native 2560×1440 Forward Motion Extrapolation (`Extrapolator v3`)**: Original capture frames present immediately with zero lookahead (`~22.7 ms` in-app on 60 Hz displays) while an async Metal optical-flow pipeline (`Y + Cb + Cr + gradient + Soft Census`, `L3/L2` spatial PatchMatch propagation, 3-frame temporal prior & acceleration damping, decoupled confidence anti-ghosting, 16-tap Bicubic Catmull-Rom) synthesizes native `2560×1440` extrapolated frames in `~4.6 ms` median GPU time on M3 Ultra.
+- **Single-Frame 60 Hz Pacing + HUD/Chroma Protection**: Releases original frames upon capture arrival and extrapolated `+0.5` frames on the alternating 60 Hz slot (`59.91 FPS`, `0` drops in 2K fullscreen benchmark), locking stationary HUD luma/chroma edges (`0` error) with Joint Luma-Guided 4:2:0 chroma upsampling, CAS sharpening, and default 4K (`3840×2160`) MetalFX Spatial upscaling (`⌥⌘2` for 2K / `⌥⌘4` for 4K).
+- **Real-Time Color Grading & `.cube` 3D LUTs**: Live exposure, contrast, highlights/midtones/shadows, temperature/tint, saturation/vibrance, 5 built-in presets, custom UTF-8 `.cube` 3D LUT import (`⌘L` or drag-and-drop, grid size `2–65`, up to `24 MB`), and split-screen comparison (`⌥⌘C`).
+- **GTA VI Police Radio Subtitles (`macOS`)**: Movable Metal/SwiftUI subtitle overlay (`⌥⌘P` toggle / `⇧⌘P` reposition) plus local fingerprint matching tools in [macos/PoliceRadio](macos/PoliceRadio/README.md) based on [Veyra-LocalizationPlus v2.2.5.2](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/v2.2.5.2) (`GPL-3.0`).
+
+---
+
+## Usage & Shortcuts
+
+### 1. Download or Build
+- Download `P5-Cast-macOS-arm64.zip` from [GitHub Releases](https://github.com/liubaobao992-ai/p5-cast/releases), verify against `SHA256SUMS.txt`, extract, and open `P5 Cast.app`.
+- Or build from source (Xcode with Swift 6.4+ / macOS SDK & CMake 3.24+):
   ```sh
   cmake -S . -B ../build-mac -DCMAKE_BUILD_TYPE=Release
   cmake --build ../build-mac -j 2
@@ -24,6 +35,27 @@
   cmake --install ../build-mac --prefix "$PWD/.."
   open "../P5 Cast.app"
   ```
+
+### 2. PS5 / USB Capture Setup (30 → 60 FPS)
+1. Connect PS5 HDMI to your capture card `HDMI IN` and USB to your Mac (quit OBS or other apps using the capture card first).
+2. Click **Capture Card** (`⌘K`), choose your device and `2560×1440 · 60.00 FPS` (or `1920×1080` for lighter load), click **Start Capture**, and grant Camera permission.
+3. **Important Framerate Toggle**: For **30 FPS** console games over a **60 Hz** capture signal, keep **"60 Hz input running 30 FPS game"** checked. Uncheck it for native **60 FPS** games.
+4. Double-click the preview or press `⌃⌘F` for fullscreen (`Esc` to exit). Switch 4K / 2K (`⌥⌘4` / `⌥⌘2`) or open the Inspector (`⌘I`) for Frame Generation, Color, and LUTs.
+
+### 3. Essential Shortcuts
+- `⌘K` Select capture card · `⌘O` Open video · `⌘D` Live Metal demo · `⌘.` Stop source
+- `⌘I` Toggle Color / LUT / Quality panel · `⌘L` Import `.cube` 3D LUT · `⌥⌘C` Split-screen compare
+- `⌥⌘4` / `⌥⌘2` Fullscreen 4K / 2K · `⌃⌘F` Fullscreen · `⌥⌘S` Performance stats
+- `⌥⌘P` Toggle Police Radio subtitles · `⇧⌘P` Reposition subtitle overlay
+
+---
+
+## Important Notes & Limitations
+
+- **Apple Silicon Only (`macOS 26+`)**: Intel Macs are unsupported. Windows-exclusive neural models, DLSS, network streaming, and recording/export are not ported.
+- **Ad-Hoc Signed Release**: Builds are ad-hoc signed (`-`) without Apple notarization. On first launch, right-click `P5 Cast.app` → **Open** (or allow under *System Settings → Privacy & Security*). Rebuilding from source may re-prompt for Camera/Microphone permissions.
+- **Lightweight Release Asset (Excludes `6.2 GiB` Police Radio DB)**: Due to GitHub's `2 GiB` per-asset limit, `P5-Cast-macOS-arm64.zip` (`~2.5 MB`) contains the standalone app only. Police Radio Chinese subtitles require a local `~/Library/Application Support/P5 Cast/PoliceRadio/` runtime & audio database (see [macos/PoliceRadio/README.md](macos/PoliceRadio/README.md)).
+- **SDR Only**: Only SDR capture/video and SDR 3D `.cube` LUTs are supported (no HDR/Log conversion; turn off HDR on your console if colors look washed out). Frame generation pauses while **Original** or **Compare (`⌥⌘C`)** mode is active.
 
 ---
 

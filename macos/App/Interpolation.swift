@@ -13,10 +13,20 @@ struct VideoError: LocalizedError {
 
 let videoNV12 = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
 
+// Keep just these values in presentation callbacks, never the pixel buffer.
+struct GenerationInfo: Equatable {
+    enum Method: String { case interpolation = "插帧推理", extrapolation = "外推" }
+    let method: Method
+    let width: Int
+    let height: Int
+    var label: String { "\(method.rawValue) \(width)×\(height)" }
+}
+
 struct VideoFrame {
     let buffer: CVPixelBuffer
     let time: CMTime
-    let generated: Bool
+    let generation: GenerationInfo?
+    var generated: Bool { generation != nil }
     var trace: FrameStamp?
     var liveCapture = false
     // Live 2K midpoints borrow both full-size luma planes for stationary detail.
@@ -25,10 +35,12 @@ struct VideoFrame {
     var presentationSize: (width: Int, height: Int)?
     var displayWidth: Int { presentationSize?.width ?? width }
     var displayHeight: Int { presentationSize?.height ?? height }
-    init(_ buffer: CVPixelBuffer, time: CMTime, generated: Bool = false) {
+    init(_ buffer: CVPixelBuffer, time: CMTime, method: GenerationInfo.Method? = nil) {
         self.buffer = buffer
         self.time = time
-        self.generated = generated
+        generation = method.map {
+            GenerationInfo(method: $0, width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
+        }
     }
     var width: Int { CVPixelBufferGetWidth(buffer) }
     var height: Int { CVPixelBufferGetHeight(buffer) }
@@ -119,7 +131,7 @@ private final class NativePair {
         }
         guard completion.ready.wait(timeout: .now() + 2) == .success else { throw VideoError("插帧超时") }
         if let error = completion.error { throw error }
-        return VideoFrame(output, time: t, generated: true)
+        return VideoFrame(output, time: t, method: .interpolation)
     }
 }
 
@@ -166,10 +178,10 @@ final class Interpolation {
         guard let transfer else { throw VideoError("缩放器不可用") }
         let output = try target.make()
         usedGPUResize = referenceScaler?.scale(frame.buffer, to: output) == true
-        if usedGPUResize { return VideoFrame(output, time: frame.time, generated: frame.generated) }
+        if usedGPUResize { return VideoFrame(output, time: frame.time, method: frame.generation?.method) }
         let status = VTPixelTransferSessionTransferImage(transfer, from: frame.buffer, to: output)
         guard status == noErr else { throw VideoError("视频缩放失败（\(status)）") }
-        return VideoFrame(output, time: frame.time, generated: frame.generated)
+        return VideoFrame(output, time: frame.time, method: frame.generation?.method)
     }
     func midpoint(_ a: VideoFrame, _ b: VideoFrame) throws -> VideoFrame {
         guard let small else { return try native.midpoint(a, b) }

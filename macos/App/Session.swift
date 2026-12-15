@@ -5,6 +5,9 @@ import UniformTypeIdentifiers
 import VeyraCore
 
 enum InputKind { case idle, demo, file, card }
+enum InspectorPage: String, CaseIterable {
+    case quality = "画质", color = "调色", looks = "LUT"
+}
 
 enum VeyraLaunch {
     private static let automationFlags: Set<String> = [
@@ -75,15 +78,15 @@ private final class DemoFeed {
 final class Session: ObservableObject {
     private enum PreferenceKey {
         static let showStats = "p5cast.showStats"
+        static let policeSubtitles = "p5cast.policeSubtitles"
+        static let radioPosition = "p5cast.radioPosition"
         static let inspector = "p5cast.inspector"
-        static let fullscreenMode = "p5cast.captureFullscreenMode.v2"
+        static let fullscreenMode = "p5cast.captureFullscreenMode.v3"
         static let qhdFullscreen = "p5cast.qhdFullscreen"
         static let lowLatencyExtrapolation = "p5cast.lowLatencyExtrapolation"
-        static let exposure = "p5cast.effects.exposure"
-        static let contrast = "p5cast.effects.contrast"
-        static let saturation = "p5cast.effects.saturation"
-        static let denoise = "p5cast.effects.denoise"
-        static let sharpen = "p5cast.effects.sharpen"
+        static let inspectorPage = "p5cast.inspectorPage"
+        static let lut = "p5cast.effects.lut"
+        static let lutEnabled = "p5cast.effects.lutEnabled"
         static let fxaa = "p5cast.effects.fxaa"
         static let spatial = "p5cast.effects.spatial"
         static let lastCaptureDeviceID = "p5cast.lastCaptureDeviceID"
@@ -93,6 +96,14 @@ final class Session: ObservableObject {
     }
 
     private static let defaultEffects = Effects(sharpen: 0.18, fxaa: true)
+    private static let effectValues: [(String, WritableKeyPath<Effects, Float>, ClosedRange<Float>)] = [
+        ("exposure", \.exposure, -2...2), ("contrast", \.contrast, 0.5...2),
+        ("saturation", \.saturation, 0...2), ("shadows", \.shadows, -1...1),
+        ("highlights", \.highlights, -1...1), ("midtones", \.midtones, -1...1),
+        ("temperature", \.temperature, -1...1), ("tint", \.tint, -1...1),
+        ("vibrance", \.vibrance, -1...1), ("denoise", \.denoise, 0...1),
+        ("sharpen", \.sharpen, 0...1), ("lutStrength", \.lutStrength, 0...1)
+    ]
     private static var preferenceStore: UserDefaults? {
         guard !VeyraLaunch.isAutomation else { return nil }
         return UserDefaults.standard
@@ -110,11 +121,11 @@ final class Session: ObservableObject {
     }
     private static func loadEffects() -> Effects {
         var value = defaultEffects
-        value.exposure = storedFloat(PreferenceKey.exposure, fallback: value.exposure)
-        value.contrast = storedFloat(PreferenceKey.contrast, fallback: value.contrast)
-        value.saturation = storedFloat(PreferenceKey.saturation, fallback: value.saturation)
-        value.denoise = storedFloat(PreferenceKey.denoise, fallback: value.denoise)
-        value.sharpen = storedFloat(PreferenceKey.sharpen, fallback: value.sharpen)
+        for (name, path, range) in effectValues {
+            let saved = storedFloat("p5cast.effects." + name, fallback: value[keyPath: path])
+            if range.contains(saved) { value[keyPath: path] = saved }
+        }
+        value.lutEnabled = storedBool(PreferenceKey.lutEnabled, fallback: true)
         value.fxaa = storedBool(PreferenceKey.fxaa, fallback: value.fxaa)
         value.spatial = storedBool(PreferenceKey.spatial, fallback: value.spatial)
         // Compare and bypass are deliberately session-only switches.
@@ -130,15 +141,15 @@ final class Session: ObservableObject {
     private func persist(_ key: String, _ value: Any) {
         Self.preferenceStore?.set(value, forKey: key)
     }
-    private func persistEffects() {
+    private func persistEffects(previous: Effects) {
         guard let defaults = Self.preferenceStore else { return }
-        defaults.set(effects.exposure, forKey: PreferenceKey.exposure)
-        defaults.set(effects.contrast, forKey: PreferenceKey.contrast)
-        defaults.set(effects.saturation, forKey: PreferenceKey.saturation)
-        defaults.set(effects.denoise, forKey: PreferenceKey.denoise)
-        defaults.set(effects.sharpen, forKey: PreferenceKey.sharpen)
-        defaults.set(effects.fxaa, forKey: PreferenceKey.fxaa)
-        defaults.set(effects.spatial, forKey: PreferenceKey.spatial)
+        for (name, path, _) in Self.effectValues where effects[keyPath: path] != previous[keyPath: path] {
+            defaults.set(effects[keyPath: path], forKey: "p5cast.effects." + name)
+        }
+        if effects.fxaa != previous.fxaa { defaults.set(effects.fxaa, forKey: PreferenceKey.fxaa) }
+        if effects.spatial != previous.spatial { defaults.set(effects.spatial, forKey: PreferenceKey.spatial) }
+        if effects.lutEnabled != previous.lutEnabled { defaults.set(effects.lutEnabled, forKey: PreferenceKey.lutEnabled) }
+        if effects.lut !== previous.lut { defaults.set(effects.lut?.name, forKey: PreferenceKey.lut) }
     }
     private func persistCaptureSelection() {
         guard let defaults = Self.preferenceStore else { return }
@@ -160,8 +171,110 @@ final class Session: ObservableObject {
     @Published var effects = Session.loadEffects() {
         didSet {
             if effects.compare != oldValue.compare || effects.bypass != oldValue.bypass { configure() }
-            persistEffects()
+            persistEffects(previous: oldValue)
         }
+    }
+    @Published var inspectorPage = InspectorPage(rawValue: Session.storedString(PreferenceKey.inspectorPage) ?? "") ?? .color {
+        didSet { persist(PreferenceKey.inspectorPage, inspectorPage.rawValue) }
+    }
+    @Published private(set) var customLUTs: [URL] = []
+    @Published private(set) var loadingLUT = false
+    @Published var lutError: String?
+    private let library: CubeLibrary
+    private let lutQueue = DispatchQueue(label: "p5cast.lut.import", qos: .userInitiated)
+    private var lutRequest = 0
+
+    init() {
+        let fm = FileManager.default
+        let folder = VeyraLaunch.isAutomation
+            ? fm.temporaryDirectory.appendingPathComponent("P5Cast-Tests-" + UUID().uuidString)
+            : fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("P5 Cast/LUTs")
+        library = CubeLibrary(directory: folder)
+        customLUTs = library.files()
+        guard let name = Self.storedString(PreferenceKey.lut) else { return }
+        if let preset = FilmLook(rawValue: name) {
+            effects.lut = preset.cube
+        } else if let url = customLUTs.first(where: { $0.lastPathComponent == name }) {
+            loadLUT(url, restoring: true)
+        } else {
+            lutError = "找不到上次使用的 LUT，请重新导入。"
+        }
+    }
+
+    func showLooks() {
+        inspector = true
+        inspectorPage = .looks
+    }
+
+    func chooseLUT() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "cube") ?? .data]
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "导入 LUT"
+        panel.message = "选择用于 SDR 画面的 3D .cube 文件。"
+        guard let window else { return }
+        panel.beginSheetModal(for: window) { [weak self] response in
+            if response == .OK, let url = panel.url { self?.loadLUT(url, importing: true) }
+        }
+    }
+
+    func selectLook(_ table: ColorCube?) {
+        lutRequest &+= 1
+        loadingLUT = false
+        lutError = nil
+        var next = effects
+        next.lut = table
+        next.lutEnabled = true
+        if table == nil || next.lutStrength == 0 { next.lutStrength = 1 }
+        if table != nil { next.bypass = false }
+        else { Self.preferenceStore?.removeObject(forKey: PreferenceKey.lut) }
+        effects = next
+    }
+
+    func loadLUT(_ url: URL, importing: Bool = false, restoring: Bool = false) {
+        if !restoring { showLooks() }
+        lutRequest &+= 1
+        let request = lutRequest
+        lutError = nil
+        loadingLUT = true
+        lutQueue.async { [weak self, library] in
+            let result = Result { try library.load(url, importing: importing) }
+            let files = library.files()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.customLUTs = files
+                guard self.lutRequest == request else { return }
+                self.loadingLUT = false
+                switch result {
+                case .success(let cube):
+                    if restoring { self.effects.lut = cube }
+                    else { self.selectLook(cube) }
+                case .failure(let error):
+                    self.lutError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func resetColor() {
+        var next = effects
+        next.exposure = 0
+        next.contrast = 1
+        next.shadows = 0
+        next.midtones = 0
+        next.highlights = 0
+        next.saturation = 1
+        next.temperature = 0
+        next.tint = 0
+        next.vibrance = 0
+        effects = next
+    }
+
+    func resetAll() {
+        selectLook(nil)
+        effects = Effects()
+        mode = .original
     }
     @Published var inspector = Session.storedBool(PreferenceKey.inspector, fallback: true) {
         didSet { if oldValue != inspector { persist(PreferenceKey.inspector, inspector) } }
@@ -212,6 +325,69 @@ final class Session: ObservableObject {
     @Published var showStats = Session.storedBool(PreferenceKey.showStats, fallback: true) {
         didSet { if oldValue != showStats { persist(PreferenceKey.showStats, showStats) } }
     }
+    @Published private(set) var policeSubtitles = Session.storedBool(PreferenceKey.policeSubtitles, fallback: false)
+    @Published var positioningRadio = false
+    @Published var radioPosition = RadioPosition(saved: Session.preferenceStore?.array(forKey: PreferenceKey.radioPosition) as? [Double]) {
+        didSet {
+            if oldValue != radioPosition { persist(PreferenceKey.radioPosition, radioPosition.saved) }
+        }
+    }
+    @Published private(set) var radioCaptions: [RadioCaption] = []
+    @Published private(set) var radioNotice = ""
+    private var radio: PoliceRadio?
+    private var noticeDeadline = 0.0
+
+    func toggleRadio() {
+        policeSubtitles.toggle()
+        persist(PreferenceKey.policeSubtitles, policeSubtitles)
+        if policeSubtitles {
+            if kind == .card {
+                startRadio()
+            } else {
+                showRadioNotice("已开启警频中文字幕，开始采集后生效")
+            }
+        } else {
+            stopRadio()
+            showRadioNotice("警频中文字幕已关闭")
+        }
+    }
+
+    private func showRadioNotice(_ message: String, seconds: Double = 2.5) {
+        radioNotice = message
+        noticeDeadline = CACurrentMediaTime() + seconds
+    }
+
+    private func startRadio() {
+        guard policeSubtitles, card != nil, radio == nil else { return }
+        showRadioNotice("正在加载警频字幕…", seconds: 45)
+        let receiver = PoliceRadio { [weak self] sender, event in
+            guard let self, self.radio === sender else { return }
+            switch event {
+            case .listening(let name):
+                self.showRadioNotice("警频中文字幕已开启 · \(name)")
+            case .silent:
+                self.showRadioNotice("暂未检测到游戏声音，请检查 PS5 的 HDMI 音频输出", seconds: 5)
+            case .captions(let captions):
+                if self.radioCaptions != captions { self.radioCaptions = captions }
+                if !captions.isEmpty { self.radioNotice = "" }
+            case .failed(let message):
+                self.stopRadio()
+                self.policeSubtitles = false
+                self.persist(PreferenceKey.policeSubtitles, false)
+                self.showRadioNotice(message, seconds: 7)
+            }
+        }
+        radio = receiver
+        receiver.start(videoName: title, audioID: lastCaptureAudioID)
+    }
+
+    private func stopRadio() {
+        positioningRadio = false
+        radio?.stop()
+        radio = nil
+        radioCaptions = []
+        radioNotice = ""
+    }
     var orientation: (Int,Bool) { (movie?.rotation ?? 0, movie?.mirrored ?? false) }
     var flow: VideoFlow { port.flow }
     var options: FlowOptions {
@@ -243,8 +419,12 @@ final class Session: ObservableObject {
         if !report.warning.isEmpty { return report.warning }
         if mode == .original { return "按输入帧率显示" }
         if !options.interpolate { return "输入已接近屏幕刷新率，保留原帧" }
-        if options.extrapolate {
-            return String(format: "原生外推 · %.1f → %.1f FPS", options.rate, options.rate * 2)
+        if kind == .card {
+            guard let generation = report.generation else {
+                return report.displayed == 0 ? "等待补帧" : "当前显示原帧"
+            }
+            let method = generation.method == .extrapolation ? "外推" : "插帧"
+            return String(format: "%@ · %.1f → %.1f FPS", method, options.rate, options.rate * 2)
         }
         return String(format: "%.1f → %.1f FPS", options.rate, options.rate * 2)
     }
@@ -298,6 +478,10 @@ final class Session: ObservableObject {
         }
     }
     func open(_ url: URL, muted: Bool = false) {
+        if url.pathExtension.lowercased() == "cube" {
+            loadLUT(url, importing: true)
+            return
+        }
         stop()
         error = nil
         title = url.lastPathComponent
@@ -327,6 +511,11 @@ final class Session: ObservableObject {
         }
     }
     func refresh() {
+        let now = CACurrentMediaTime()
+        if !radioNotice.isEmpty && now >= noticeDeadline { radioNotice = "" }
+        if radioCaptions.contains(where: { $0.expires <= now }) {
+            radioCaptions.removeAll { $0.expires <= now }
+        }
         if let message = movie?.failure { fail(message); return }
         if let movie {
             duration = movie.duration
@@ -399,6 +588,7 @@ final class Session: ObservableObject {
             source.start(device, mode: selected, audio: audio, receive: self.port.deliver) { [weak self] message in
                 if self?.requestID == id { self?.fail(message) }
             }
+            self.startRadio()
         }
         openedAt = .infinity
         authorize(.video) {
@@ -434,6 +624,7 @@ final class Session: ObservableObject {
     func fail(_ message: String) { stop(); error = message }
     func stop(wait: Bool = false) {
         requestID += 1
+        stopRadio()
         port.configure(options, active: false)
         port = InputPort()
         demo = nil
@@ -456,6 +647,7 @@ final class Session: ObservableObject {
         openedAt = CACurrentMediaTime()
     }
     deinit {
+        if VeyraLaunch.isAutomation { try? FileManager.default.removeItem(at: library.directory) }
         if let token = activity { ProcessInfo.processInfo.endActivity(token) }
     }
 }

@@ -185,6 +185,7 @@ func checkSession() throws {
     try require(spin(until: { state.flow.metrics.snapshot().inserted > 3 }, timeout: 6), "演示未插帧")
     state.togglePlay()
     try require(!state.playing, "暂停无效")
+    try checkColorSession(state)
     let old = state.flow
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("Veyra-" + UUID().uuidString + ".mov")
     defer { try? FileManager.default.removeItem(at: url) }

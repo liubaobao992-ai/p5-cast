@@ -4,17 +4,47 @@ import MetalFX
 import MetalPerformanceShaders
 import CoreVideo
 import QuartzCore
+import VeyraCore
 
 struct Effects: Equatable {
     var exposure: Float = 0
     var contrast: Float = 1
     var saturation: Float = 1
+    var shadows: Float = 0
+    var highlights: Float = 0
+    var midtones: Float = 0
+    var temperature: Float = 0
+    var tint: Float = 0
+    var vibrance: Float = 0
+    var lut: ColorCube?
+    var lutStrength: Float = 1
+    var lutEnabled = true
     var denoise: Float = 0
     var sharpen: Float = 0
     var fxaa = false
     var spatial = true
     var compare = false
     var bypass = false
+
+    var activeLUT: ColorCube? { lutEnabled && lutStrength > 0 ? lut : nil }
+    var needsGrade: Bool {
+        exposure != 0 || saturation != 1 || contrast != 1 || denoise > 0 ||
+        shadows != 0 || highlights != 0 || midtones != 0 ||
+        temperature != 0 || tint != 0 || vibrance != 0 || activeLUT != nil
+    }
+}
+
+private struct GradeParameters {
+    var basic, tones, color, domainMin, domainScale: SIMD4<Float>
+    init(_ fx: Effects) {
+        let lut = fx.activeLUT
+        basic = SIMD4(fx.exposure, fx.contrast, fx.saturation, fx.denoise)
+        tones = SIMD4(fx.shadows, fx.midtones, fx.highlights, fx.vibrance)
+        color = SIMD4(fx.temperature, fx.tint, lut == nil ? 0 : fx.lutStrength, 0)
+        let low = lut?.minimum ?? SIMD3<Float>.zero
+        domainMin = SIMD4(low, 0)
+        domainScale = SIMD4(SIMD3<Float>.one / ((lut?.maximum ?? .one) - low), 0)
+    }
 }
 
 struct RenderResult {
@@ -31,6 +61,8 @@ final class Renderer {
     private let decode, grade, detail: MTLComputePipelineState
     private let lanczos: MPSImageLanczosScale
     private var buffers: [String: MTLTexture] = [:]
+    private var gradeTexture: GradeTexture?
+    private let identity = ColorCube(name: "", size: 2) { $0 }
     private var scaler: MTLFXSpatialScaler?
     private var scaleKey: [Int] = []
     private(set) var usingSpatial = false
@@ -172,9 +204,14 @@ final class Renderer {
         }
         try pass(command, decode, [luma, chroma, before, after, raw], SIMD4<Float>(full ? 0 : 16, full ? 255 : 219, full ? 255 : 224, kind))
         var image = raw
-        if !fx.bypass && (fx.exposure != 0 || fx.saturation != 1 || fx.contrast != 1 || fx.denoise > 0) {
+        if !fx.bypass && fx.needsGrade {
             image = try texture("graded", w, h, usage)
-            try pass(command, grade, [raw,image], SIMD4(fx.exposure,fx.contrast,fx.saturation,fx.denoise))
+            let table = fx.lut ?? identity
+            if gradeTexture?.cube !== table {
+                gradeTexture = try GradeTexture(table, device: device)
+            }
+            guard let gradeTexture else { throw VideoError("无法读取 LUT 纹理") }
+            try pass(command, grade, [raw, gradeTexture.texture, image], GradeParameters(fx))
         }
         if !fx.bypass && (fx.fxaa || fx.sharpen > 0) {
             let dest = try texture("detail", w, h, usage)
